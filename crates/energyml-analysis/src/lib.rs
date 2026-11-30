@@ -49,6 +49,7 @@ pub mod intersect;
 pub mod ion_balance;
 pub mod profile;
 pub mod project;
+pub mod seismic_lattice;
 pub mod step_rate;
 pub mod surface;
 pub mod survey;
