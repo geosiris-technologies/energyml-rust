@@ -49,6 +49,7 @@ pub mod geojson;
 pub mod manifest;
 pub mod mesh;
 pub mod naming;
+pub mod openworks;
 pub mod operation;
 pub mod ops;
 pub mod osdu;

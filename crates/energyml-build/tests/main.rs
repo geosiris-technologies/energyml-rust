@@ -81,6 +81,7 @@ mod measure;
 mod media_parts;
 mod mesh;
 mod new_version;
+mod openworks;
 mod operations;
 mod osdu;
 mod package;
