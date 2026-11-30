@@ -10,6 +10,7 @@ use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use crate::session::operations::{self, Input};
 use crate::session::{
     ArrayRef, Block, CheckReport, Copied, Format, Geometry, Header, Link, Package, PropertyValues, Shape,
     Summary, Topology, TypeDescription, TypeSummary,
@@ -1027,6 +1028,212 @@ fn properties_of<'py>(
     Ok((values, problems))
 }
 
+/// A JSON value as the Python objects it stands for - dictionaries, lists, text.
+///
+/// Through Python's own `json`, as `Epc.get` does: rebuilding it key by key
+/// would be a second implementation of the conversion.
+fn value_into_py<'py>(py: Python<'py>, value: &serde_json::Value) -> PyResult<Bound<'py, PyAny>> {
+    py.import("json")?.call_method1("loads", (value.to_string(),))
+}
+
+/// An optional text entry of a dictionary: absent and `None` both mean none.
+fn text_item(item: &Bound<'_, PyDict>, key: &str) -> PyResult<Option<String>> {
+    match item.get_item(key)? {
+        Some(value) if !value.is_none() => Ok(Some(value.extract::<String>()?)),
+        _ => Ok(None),
+    }
+}
+
+/// One input as a caller wrote it: `{"slot"?, "source"?, "name"?,
+/// "content_type"?, "path" | "bytes"}`. Which of `path` and `bytes` is given is
+/// the session's to check.
+fn input_from_py(item: &Bound<'_, PyAny>) -> PyResult<Input> {
+    let item = item
+        .cast::<PyDict>()
+        .map_err(|_| PyValueError::new_err("an input is a dictionary: {slot, source, path | bytes}"))?;
+    let path = match item.get_item("path")? {
+        Some(value) if !value.is_none() => Some(value.extract::<std::path::PathBuf>()?),
+        _ => None,
+    };
+    let bytes = match item.get_item("bytes")? {
+        Some(value) if !value.is_none() => Some(match value.cast::<PyBytes>() {
+            Ok(found) => found.as_bytes().to_vec(),
+            // A bytearray or a memoryview: anything that is a sequence of bytes.
+            Err(_) => value.extract::<Vec<u8>>()?,
+        }),
+        _ => None,
+    };
+    Input::from_parts(
+        text_item(item, "slot")?,
+        text_item(item, "source")?,
+        text_item(item, "name")?,
+        text_item(item, "content_type")?,
+        path,
+        bytes,
+    )
+    .map_err(PyValueError::new_err)
+}
+
+fn inputs_from_py(inputs: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<Input>> {
+    let Some(inputs) = inputs.filter(|one| !one.is_none()) else {
+        return Ok(Vec::new());
+    };
+    let list = inputs
+        .cast::<PyList>()
+        .map_err(|_| PyValueError::new_err("`inputs` is a list of dictionaries"))?;
+    list.iter().map(|one| input_from_py(&one)).collect()
+}
+
+/// The choices, as the JSON object their dictionary becomes.
+fn choices_from_py(
+    py: Python<'_>,
+    choices: Option<&Bound<'_, PyAny>>,
+) -> PyResult<serde_json::Map<String, serde_json::Value>> {
+    let Some(choices) = choices.filter(|one| !one.is_none()) else {
+        return Ok(serde_json::Map::new());
+    };
+    let text = py
+        .import("json")?
+        .call_method1("dumps", (choices,))?
+        .extract::<String>()?;
+    operations::parse_choices(&text).map_err(PyValueError::new_err)
+}
+
+/// Every operation, as `energyml create --list --json` prints them.
+///
+/// A list of dictionaries: `name`, `describe`, `makes`, `recipe`, `category`,
+/// `also`, `needs`, `takes`, `reports`, `gives`. An operation added to the
+/// Rust registry appears here the day it exists.
+#[pyfunction]
+fn operations_list<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+    value_into_py(py, &operations::operations())
+}
+
+/// One operation's declaration - the same dictionary. An unknown name is
+/// refused, naming the known ones.
+#[pyfunction]
+fn operation_describe<'py>(py: Python<'py>, name: &str) -> PyResult<Bound<'py, PyAny>> {
+    let found = operations::describe(name).map_err(failed)?;
+    value_into_py(py, &found)
+}
+
+/// What an operation would make, **writing nothing**.
+///
+/// Returns `{operation, ok, title, objects, arrays, media, notes, dropped,
+/// blocked, setAside, refusals}`; a refusal of the operation (a missing choice)
+/// is the answer - `ok` false and `refusals` a list of `{key, slot, message}` -
+/// and an unknown operation or an unreadable input raises. `into` (an `Epc` or
+/// a path) is only read, for a slot that takes every object of a package.
+#[pyfunction]
+#[pyo3(signature = (name, inputs = None, choices = None, template = None, into = None, now = None, originator = None))]
+#[allow(clippy::too_many_arguments)]
+fn operation_plan<'py>(
+    py: Python<'py>,
+    name: &str,
+    inputs: Option<&Bound<'py, PyAny>>,
+    choices: Option<&Bound<'py, PyAny>>,
+    template: Option<&Bound<'py, PyAny>>,
+    into: Option<&Bound<'py, PyAny>>,
+    now: Option<&str>,
+    originator: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let inputs = inputs_from_py(inputs)?;
+    let choices = choices_from_py(py, choices)?;
+    let template = template
+        .filter(|one| !one.is_none())
+        .map(input_from_py)
+        .transpose()?;
+    let quoted = match into.filter(|one| !one.is_none()) {
+        None => operations::plan(name, &inputs, &choices, template.as_ref(), None, now, originator),
+        Some(held) => match held.extract::<PyRef<'_, PyEpc>>() {
+            Ok(epc) => operations::plan(
+                name,
+                &inputs,
+                &choices,
+                template.as_ref(),
+                Some(&epc.inner),
+                now,
+                originator,
+            ),
+            Err(_) => operations::plan_in_file(
+                name,
+                &inputs,
+                &choices,
+                template.as_ref(),
+                &held.extract::<std::path::PathBuf>()?,
+                now,
+                originator,
+            ),
+        },
+    }
+    .map_err(failed)?;
+    value_into_py(py, &quoted)
+}
+
+/// Plan and write.
+///
+/// A new package saved at `out`, or `into`: an open `Epc` (written in memory;
+/// saved at `out` too when given) or the path of one (then `out` is required).
+/// Returns `{manifest, written, replaced, versioned, invalid, refused,
+/// superseded, notes, setAside, savedTo, saveNotes}`; a refusal raises.
+#[pyfunction]
+#[pyo3(signature = (name, inputs = None, choices = None, out = None, into = None, template = None, now = None, originator = None))]
+#[allow(clippy::too_many_arguments)]
+fn operation_create<'py>(
+    py: Python<'py>,
+    name: &str,
+    inputs: Option<&Bound<'py, PyAny>>,
+    choices: Option<&Bound<'py, PyAny>>,
+    out: Option<std::path::PathBuf>,
+    into: Option<&Bound<'py, PyAny>>,
+    template: Option<&Bound<'py, PyAny>>,
+    now: Option<&str>,
+    originator: Option<&str>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let inputs = inputs_from_py(inputs)?;
+    let choices = choices_from_py(py, choices)?;
+    let template = template
+        .filter(|one| !one.is_none())
+        .map(input_from_py)
+        .transpose()?;
+    let made = match into.filter(|one| !one.is_none()) {
+        None => operations::create(
+            name,
+            &inputs,
+            &choices,
+            template.as_ref(),
+            None,
+            out.as_deref(),
+            now,
+            originator,
+        ),
+        Some(held) => match held.extract::<PyRefMut<'_, PyEpc>>() {
+            Ok(mut epc) => operations::create(
+                name,
+                &inputs,
+                &choices,
+                template.as_ref(),
+                Some(&mut epc.inner),
+                out.as_deref(),
+                now,
+                originator,
+            ),
+            Err(_) => operations::create_in_file(
+                name,
+                &inputs,
+                &choices,
+                template.as_ref(),
+                &held.extract::<std::path::PathBuf>()?,
+                out.as_deref(),
+                now,
+                originator,
+            ),
+        },
+    }
+    .map_err(failed)?;
+    value_into_py(py, &made)
+}
+
 /// The compiled core of `energyml.rust`.
 ///
 /// Everything is exported flat from here, and `python/energyml/rust/*.py`
@@ -1047,5 +1254,9 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(types, module)?)?;
     module.add_function(wrap_pyfunction!(describe, module)?)?;
     module.add_function(wrap_pyfunction!(template, module)?)?;
+    module.add_function(wrap_pyfunction!(operations_list, module)?)?;
+    module.add_function(wrap_pyfunction!(operation_describe, module)?)?;
+    module.add_function(wrap_pyfunction!(operation_plan, module)?)?;
+    module.add_function(wrap_pyfunction!(operation_create, module)?)?;
     Ok(())
 }

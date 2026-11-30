@@ -18,6 +18,7 @@ mod geometry;
 mod graph;
 mod model;
 mod naming;
+mod operations;
 mod package;
 mod rename;
 mod repair;

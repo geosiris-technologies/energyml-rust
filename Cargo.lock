@@ -686,6 +686,7 @@ dependencies = [
 name = "energyml-python"
 version = "0.4.0"
 dependencies = [
+ "energyml-build",
  "energyml-core",
  "energyml-domain",
  "energyml-export",

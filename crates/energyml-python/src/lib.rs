@@ -1,8 +1,9 @@
 //! The Python bridge - **conversion, and nothing else**.
 //!
-//! The library has to be usable from Python. This first increment covers only
-//! reading and writing an EPC and its `.h5` files; operations and the rest will
-//! be added as they come.
+//! The library has to be usable from Python. It covers reading and writing an
+//! EPC and its `.h5` files, and **every operation of `energyml-build`** through
+//! the one door `energyml create` also opens - listing, planning and creating,
+//! by name, with nothing written per operation ([`session::operations`]).
 //!
 //! # Nothing here decides anything
 //!

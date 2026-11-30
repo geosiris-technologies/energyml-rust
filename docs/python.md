@@ -52,6 +52,7 @@ Out of scope on purpose: ETP. For a remote dataspace use the [`retp`](https://gi
 | `energyml.rust.epc` | open, read, edit and write an EPC and its HDF5 files; ask its catalogue questions |
 | `energyml.rust.model` | the generated model by reflection: which types exist, what they hold, an empty object of one |
 | `energyml.rust.resqml` | geometry of a representation, values on it, export |
+| `energyml.rust.operations` | every operation of `energyml-build`, by name: `operations`, `describe`, `plan`, `create` |
 
 ## Opening a package
 
@@ -232,6 +233,81 @@ reproduce).
 `referenced_by(uri)` answers for **that uri**: when a package holds two
 versions of one uuid, an object that names version 2 is not reported as
 pointing at version 1.
+
+## Creating objects with the operations
+
+```python
+from energyml.rust.operations import create, describe, operations, plan
+
+[one["name"] for one in operations()]       # every operation, as `energyml create --list --json`
+describe("crs")["needs"]                    # what one operation asks (an unknown name is refused, naming the known ones)
+
+quote = plan("crs", choices={"epsg": 2154})  # what it would make; writes nothing
+quote["objects"]       # [{"role", "type", "uuid", "uri", "title"}, ...]
+quote["arrays"]        # [{"file", "path", "dimensions"}, ...]
+quote["notes"]         # [{"key", "detail"}, ...]  what the operation says about the run
+quote["blocked"]       # why it could not be written, or None
+quote["refusals"]      # [{"key", "slot", "message"}, ...] - and then quote["ok"] is False
+
+made = create("crs", choices={"epsg": 2154}, out="frame.epc")   # a new package
+made["manifest"]       # what each role wrote, with full URIs (`energyml-run-outputs/1`)
+made["notes"], made["invalid"], made["replaced"]
+```
+
+**One door, nothing written per operation.** The about eighty-five operations of
+`energyml-build` - `crs`, `grid`, `seismic-horizon`,
+`wells-and-properties-from-table` and every one added later - are reached by
+name through these four functions: an operation declares what it takes and asks,
+and the library plans and writes it. It is the door `energyml create` opens on
+the command line, with the same rules: the format of an input is decided by the
+same code, the identities are derived (two runs of the same inputs write the same
+uuids), and the Activity and its ActivityTemplate go into the package as the
+command line writes them, recording the settled choices and the input files.
+
+`choices` is a dictionary name -> JSON value (`{"epsg": 2154, "projected": True}`),
+what `--set` settles on the command line - except that a Python value already
+has its type, so `"2154"` stays text.
+
+Inputs are a list of dictionaries:
+
+```python
+inputs = [
+    {"slot": "file", "path": "export.dat"},                       # a file; its path is recorded
+    {"slot": "file", "bytes": data, "name": "horizon.dat",        # bytes you hold
+     "source": "opendes:dataset--File.Generic:abc123"},           # what the activity records
+    {"slot": "top", "path": "model.epc#3f2c9a50-...-uuid"},       # an object of a package
+]
+create("seismic-horizon", inputs, {"sourceEpsg": 23031, "zUom": "ms"}, out="horizon.epc")
+```
+
+**`source` is the label the activity records**, as its `inputFile` parameter
+(`"<slot>: <source>"`, written by the library's one writer of that parameter).
+A workflow that downloads a file from a data catalogue gives the catalogue's
+record id there, not the temporary path the bytes were saved under. Left out, a
+file's path is recorded; an object of a package records nothing, since it is not
+a file. Bytes have no file name and the format is decided by the name (a table
+by `.csv` or `.tsv`, a GeoJSON by `.geojson` or `.json`), so pass `"name"` when
+`source` does not end in one; `"content_type"` (for example `text/csv`) is an
+optional second way to say it. A table also needs its column template:
+`template={"path": "template.json"}` (or `bytes`), as `--template` does.
+
+An address is **not fetched** by the bridge: download it, pass the bytes, and say
+where from in `source`. An open `Epc` as an input (rather than a path and a
+uuid) is not supported.
+
+Where it writes:
+
+- `out="x.epc"`: a new package, saved there, its data files beside it;
+- `into=<an open Epc>`: written into it in memory (add `out` to save a copy too);
+- `into="old.epc"`: opened and written to, then saved at `out`, which is then
+  required - the source file is never overwritten behind your back.
+
+`into` is also read by `plan`: an empty slot that takes every object of a package
+takes them from it. Optional `now="2026-11-30T00:00:00Z"` and
+`originator="..."` set the stamped instant and author; with the same `now` two
+runs write the same package. A refusal of the operation (a missing choice, an
+input it cannot take) is `plan`'s answer, in `refusals`, and an exception from
+`create`, naming the choice; so is a run that wrote nothing.
 
 ## Examples
 

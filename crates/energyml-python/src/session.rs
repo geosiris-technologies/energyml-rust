@@ -1869,6 +1869,568 @@ fn refuse_unreadable<T>((read, unreadable): (T, Vec<String>), question: &str) ->
     ))
 }
 
+/// **The operations of `energyml-build`, by name** - the door `energyml create`
+/// opens, and nothing else.
+///
+/// An operation declares what it takes and asks, and the library plans and
+/// writes it; this module only *carries*: the inputs a caller holds (a path, or
+/// bytes it fetched from somewhere) become the pieces of a bag through
+/// `energyml_build::entries` - the same rules as the command line, so a table, a
+/// GeoJSON and a document are told apart by the same code - the choices become
+/// `Choices`, and the plan is written by `apply`. Nothing here is written per
+/// operation: one added to the registry is reachable the day it exists.
+///
+/// # What an input records
+///
+/// `source` is the label put in the activity's `inputFile` parameter
+/// (`<slot>: <source>`), written by `recipe::input_file_parameter` - the one
+/// writer, the one a recipe step uses. It is what a workflow that downloaded a
+/// file from a data catalogue gives: the catalogue's record id, never the
+/// temporary path the bytes were saved under. Left out, a file's path is
+/// recorded, as on the command line; an object of a package
+/// (`model.epc#<uuid>`) is not a file and records nothing.
+pub mod operations {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use energyml_build::apply;
+    use energyml_build::entries::{self, Reader};
+    use energyml_build::manifest;
+    use energyml_build::operation::{Choices, Error, Identity, Plan, Registry, When};
+    use energyml_build::pieces::Pieces;
+    use energyml_build::recipe;
+    use energyml_build::source::{Source as Where, name_of, source_of};
+    use energyml_storage::EpcStore;
+    use serde_json::{Map, Value, json};
+
+    use super::Package;
+
+    /// Who is writing when the caller does not say - the command line's default.
+    const ORIGINATOR: &str = "energyml-rust";
+
+    /// What an input is made of.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum Content {
+        /// A file on this machine - or `package.epc#<uuid>`, an object of a package.
+        Path(PathBuf),
+        /// The bytes the caller holds.
+        Bytes(Vec<u8>),
+    }
+
+    /// One input of an operation.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Input {
+        /// The slot of the operation it goes into (`top`, `file`...). Left out,
+        /// the piece is named after its file, as `--from FILE` does.
+        pub slot: Option<String>,
+        /// What the activity records as `inputFile` - see the module doc.
+        pub source: Option<String>,
+        /// The file name the **bytes** stand for (`wells.csv`): the format is
+        /// decided by the name, as for a file on a disk, and a catalogue record
+        /// id has no extension. Defaults to the last segment of `source`.
+        pub name: Option<String>,
+        /// The content type the bytes were served as, when known (`text/csv`).
+        pub content_type: Option<String>,
+        /// The path or the bytes.
+        pub content: Content,
+    }
+
+    impl Input {
+        /// An input from what a caller gave: **exactly one** of `path` and `bytes`.
+        pub fn from_parts(
+            slot: Option<String>,
+            source: Option<String>,
+            name: Option<String>,
+            content_type: Option<String>,
+            path: Option<PathBuf>,
+            bytes: Option<Vec<u8>>,
+        ) -> Result<Input, String> {
+            let content = match (path, bytes) {
+                (Some(path), None) => Content::Path(path),
+                (None, Some(bytes)) => Content::Bytes(bytes),
+                (Some(_), Some(_)) => {
+                    return Err("an input is given by `path` or by `bytes`, not both".to_string());
+                }
+                (None, None) => {
+                    return Err("an input needs a `path` or its `bytes`".to_string());
+                }
+            };
+            Ok(Input {
+                slot,
+                source,
+                name,
+                content_type,
+                content,
+            })
+        }
+    }
+
+    /// The choices as an object, from the JSON text a caller's dictionary became.
+    ///
+    /// Values are taken as typed: `2154` is a number and `"2154"` is text, which
+    /// is what `--set epsg=2154` settles by reading JSON first - a caller in
+    /// Python already holds the typed value.
+    pub fn parse_choices(text: &str) -> Result<Map<String, Value>, String> {
+        match serde_json::from_str::<Value>(text) {
+            Ok(Value::Object(map)) => Ok(map),
+            Ok(Value::Null) => Ok(Map::new()),
+            Ok(_) => Err("the choices are a dictionary: name -> value".to_string()),
+            Err(why) => Err(format!("the choices are not JSON: {why}")),
+        }
+    }
+
+    /// What every operation declares - exactly what `energyml create --list --json`
+    /// prints, from the one function that builds it.
+    pub fn operations() -> Value {
+        energyml_build::describe::declarations(&Registry::new())
+    }
+
+    /// What one operation declares, or the refusal naming the known ones.
+    pub fn describe(name: &str) -> Result<Value, String> {
+        let registry = Registry::new();
+        energyml_build::describe::declaration_of(&registry, name).ok_or_else(|| unknown(&registry, name))
+    }
+
+    fn unknown(registry: &Registry, name: &str) -> String {
+        let known: Vec<&str> = registry.iter().map(|one| one.name()).collect();
+        format!(
+            "no operation is named `{name}` - the known ones are: {}",
+            known.join(", ")
+        )
+    }
+
+    /// The bytes behind the entries of one call: what the caller handed over
+    /// under a made-up key, files off the disk, and the packages named by a
+    /// `file.epc#uuid` - opened once however many of their objects are asked for.
+    ///
+    /// **No network**: an address is refused naming it, because a bridge that
+    /// fetched would need credentials it has no way to be given - the caller
+    /// downloads and passes the bytes, and says where from in `source`.
+    #[derive(Default)]
+    struct Door {
+        memory: BTreeMap<String, (Vec<u8>, Option<String>)>,
+        opened: BTreeMap<String, Package>,
+    }
+
+    impl Door {
+        fn held(&self, source: &Where) -> Option<&(Vec<u8>, Option<String>)> {
+            match source {
+                Where::File(key) => self.memory.get(key),
+                Where::Url(_) => None,
+            }
+        }
+    }
+
+    impl Reader for Door {
+        fn text(&mut self, source: &Where) -> Result<(String, Option<String>), String> {
+            if let Some((bytes, declared)) = self.held(source) {
+                return String::from_utf8(bytes.clone())
+                    .map(|text| (text, declared.clone()))
+                    .map_err(|_| format!("{}: not UTF-8 text", name_of(source)));
+            }
+            match source {
+                Where::File(path) => std::fs::read_to_string(path)
+                    .map(|text| (text, None))
+                    .map_err(|why| format!("reading {path}: {why}")),
+                Where::Url(url) => Err(format!(
+                    "{url}: this bridge does not fetch addresses - download it and pass its bytes, with `source` saying where it came from"
+                )),
+            }
+        }
+
+        fn bytes(&mut self, source: &Where) -> Result<(Vec<u8>, Option<String>), String> {
+            if let Some(held) = self.held(source) {
+                return Ok(held.clone());
+            }
+            match source {
+                Where::File(path) => std::fs::read(path)
+                    .map(|bytes| (bytes, None))
+                    .map_err(|why| format!("reading {path}: {why}")),
+                Where::Url(_) => self
+                    .text(source)
+                    .map(|(text, declared)| (text.into_bytes(), declared)),
+            }
+        }
+
+        fn package(&mut self, path: &str) -> Result<&EpcStore, String> {
+            if !self.opened.contains_key(path) {
+                let package = Package::open(path)?;
+                self.opened.insert(path.to_string(), package);
+            }
+            Ok(&self.opened[path].store)
+        }
+    }
+
+    /// Whether this is what `entries::slot_of` reads as a slot: words, digits,
+    /// spaces, `-` and `_`. A slot written otherwise would be taken for part of
+    /// the path and the input would silently go nowhere.
+    fn is_slot(slot: &str) -> bool {
+        !slot.is_empty()
+            && slot
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_'))
+    }
+
+    /// The entry string `entries::pieces_for` reads (`[slot=]file`), the bytes of
+    /// a caller going into `door` under a key whose last segment is their name.
+    fn entry(input: &Input, index: usize, door: &mut Door) -> Result<String, String> {
+        if let Some(slot) = input.slot.as_deref()
+            && !is_slot(slot)
+        {
+            return Err(format!(
+                "`{slot}` cannot name a slot: words, digits, spaces, `-` and `_` only"
+            ));
+        }
+        let key = match &input.content {
+            Content::Path(path) => path.display().to_string(),
+            Content::Bytes(bytes) => {
+                let from_source = input.source.as_deref().map(|text| name_of(&source_of(text)));
+                let name = input
+                    .name
+                    .clone()
+                    .or(from_source)
+                    .filter(|name| !name.is_empty())
+                    .unwrap_or_else(|| "input".to_string());
+                // A `#` in a file name would make `pieces_for` open a package.
+                let key = format!("memory:{index}/{}", name.replace(['#', '/', '\\'], "_"));
+                door.memory
+                    .insert(key.clone(), (bytes.clone(), input.content_type.clone()));
+                key
+            }
+        };
+        Ok(match input.slot.as_deref() {
+            Some(slot) => format!("{slot}={key}"),
+            None => key,
+        })
+    }
+
+    /// The label an input is recorded under, if it is recorded at all: the
+    /// caller's `source`, else a file's path - an object of a package is not a file.
+    fn recorded(input: &Input) -> Option<String> {
+        match (&input.source, &input.content) {
+            (Some(source), _) => Some(source.clone()),
+            (None, Content::Path(path)) => {
+                let text = path.display().to_string();
+                (!text.contains('#')).then_some(text)
+            }
+            (None, Content::Bytes(_)) => None,
+        }
+    }
+
+    /// What a call settled before the write: a plan or the operation's refusal,
+    /// and what was set aside reading the inputs.
+    struct Settled {
+        planned: Result<Plan, Error>,
+        aside: Vec<String>,
+    }
+
+    /// Read the inputs, settle the choices, plan. Writes nothing.
+    ///
+    /// `Err` is a call that cannot be answered (an unknown operation, an input
+    /// that cannot be read); a refusal *of the operation* is inside `Settled`,
+    /// because a quote that says what is missing is an answer.
+    fn settle(
+        registry: &Registry,
+        name: &str,
+        inputs: &[Input],
+        choices: &Map<String, Value>,
+        template: Option<&Input>,
+        into: Option<&Package>,
+        when: &When,
+    ) -> Result<Settled, String> {
+        let operation = registry.get(name).ok_or_else(|| unknown(registry, name))?;
+        let takes = operation.takes();
+        let mut door = Door::default();
+        let listed = inputs
+            .iter()
+            .enumerate()
+            .map(|(at, one)| entry(one, at, &mut door))
+            .collect::<Result<Vec<String>, String>>()?;
+        let template = match template {
+            None => None,
+            Some(one) => {
+                // The template has no slot: one for every table, as `--template`.
+                let alone = Input {
+                    slot: None,
+                    ..one.clone()
+                };
+                let key = entry(&alone, inputs.len(), &mut door)?;
+                Some(entries::template(&mut door, &source_of(&key))?)
+            }
+        };
+        let mut aside: Vec<String> = Vec::new();
+        let pieces = entries::pieces_for(&listed, template.as_ref(), &mut door, &mut aside, &takes)
+            .map_err(|why| why.said("`template=`"))?;
+        // What a slot takes when left empty, from the package written into -
+        // the same call the command line makes with `--into`.
+        let pieces: Pieces = match into {
+            Some(package) => energyml_build::read::every(
+                &package.store,
+                &takes,
+                pieces,
+                energyml_geometry::Placement::Local,
+            )
+            .map_err(|why| format!("the package given as `into`: {why}"))?,
+            None => pieces,
+        };
+        let mut asked = Choices::new();
+        for (key, value) in choices {
+            asked = asked.set(key, value.clone());
+        }
+        let planned = registry
+            .plan(name, &pieces, &asked, &Identity::derived(), when)
+            .map(|mut plan| {
+                // The files this run read, recorded in its activity: the label the
+                // caller gave, through the library's one writer of `inputFile`.
+                for one in inputs {
+                    if let Some(label) = recorded(one) {
+                        plan.activity
+                            .parameters
+                            .push(recipe::input_file_parameter(one.slot.as_deref(), &label));
+                    }
+                }
+                plan
+            });
+        Ok(Settled { planned, aside })
+    }
+
+    fn when_of(now: Option<&str>, originator: Option<&str>) -> When {
+        When {
+            creation: now
+                .map(str::to_string)
+                .unwrap_or_else(energyml_storage::epc::core_props::now_w3cdtf),
+            originator: originator.unwrap_or(ORIGINATOR).to_string(),
+        }
+    }
+
+    fn notes_of(plan: &Plan) -> Value {
+        Value::Array(
+            plan.says
+                .iter()
+                .map(|one| json!({ "key": one.key, "detail": one.detail }))
+                .collect(),
+        )
+    }
+
+    /// The quote of a plan - or of its refusal.
+    fn quote(operation: &str, settled: &Settled) -> Value {
+        let aside = &settled.aside;
+        match &settled.planned {
+            Err(error) => json!({
+                "operation": operation,
+                "ok": false,
+                "objects": [],
+                "arrays": [],
+                "media": [],
+                "notes": [],
+                "dropped": [],
+                "blocked": null,
+                "setAside": aside,
+                "refusals": error.refusals().iter().map(|one| one.json()).collect::<Vec<_>>(),
+            }),
+            Ok(plan) => json!({
+                "operation": operation,
+                "ok": plan.blocked.is_none(),
+                "title": plan.activity.title,
+                "objects": plan.objects.iter().map(|one| json!({
+                    "role": one.role,
+                    "type": one.qualified_type,
+                    "uuid": one.uuid,
+                    "uri": one.uri(),
+                    "title": one.title,
+                })).collect::<Vec<_>>(),
+                "arrays": plan.datasets.iter().map(|one| json!({
+                    "file": one.file,
+                    "path": one.path,
+                    "dimensions": one.dimensions,
+                })).collect::<Vec<_>>(),
+                "media": plan.media.iter().map(|one| json!({
+                    "path": one.path,
+                    "contentType": one.content_type,
+                    "bytes": one.bytes.len(),
+                })).collect::<Vec<_>>(),
+                "notes": notes_of(plan),
+                "dropped": plan.dropped.iter().map(|one| json!({ "count": one.count, "why": one.why })).collect::<Vec<_>>(),
+                // What would be needed to write, when something is missing: the
+                // plan is good to look at, and `create` refuses it.
+                "blocked": plan.blocked.as_ref().map(ToString::to_string),
+                "setAside": aside,
+                "refusals": [],
+            }),
+        }
+    }
+
+    /// What an operation would make from these inputs and choices - **nothing is
+    /// written**. `into` is only read: an empty slot that takes every object of a
+    /// package takes them from it.
+    ///
+    /// A refusal of the operation (a missing choice, an input it cannot take) is
+    /// the answer, in `refusals` with `ok: false`; an unknown operation or an
+    /// unreadable input is an `Err`.
+    pub fn plan(
+        name: &str,
+        inputs: &[Input],
+        choices: &Map<String, Value>,
+        template: Option<&Input>,
+        into: Option<&Package>,
+        now: Option<&str>,
+        originator: Option<&str>,
+    ) -> Result<Value, String> {
+        let registry = Registry::new();
+        let settled = settle(
+            &registry,
+            name,
+            inputs,
+            choices,
+            template,
+            into,
+            &when_of(now, originator),
+        )?;
+        Ok(quote(name, &settled))
+    }
+
+    /// The name a package written to `out` takes: its file name.
+    fn package_name(out: &Path) -> String {
+        out.file_name()
+            .map(|name| name.to_string_lossy().to_string())
+            .unwrap_or_else(|| out.display().to_string())
+    }
+
+    /// Where a new package's data files go: beside `out`, **even for a bare
+    /// name** - without a root the arrays were refused one by one.
+    fn data_root(out: &Path) -> &Path {
+        out.parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .unwrap_or(Path::new("."))
+    }
+
+    /// Plan and write.
+    ///
+    /// - `into: None`: a new package, saved at `out` (required);
+    /// - `into: Some(package)`: written into that open package. Saved at `out`
+    ///   too when it is given; otherwise the caller saves it.
+    ///
+    /// Returns `{manifest, written, replaced, versioned, invalid, refused,
+    /// superseded, notes, setAside, savedTo, saveNotes}`. A refusal of the
+    /// operation, or a run that wrote nothing, is an `Err` naming why.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create(
+        name: &str,
+        inputs: &[Input],
+        choices: &Map<String, Value>,
+        template: Option<&Input>,
+        into: Option<&mut Package>,
+        out: Option<&Path>,
+        now: Option<&str>,
+        originator: Option<&str>,
+    ) -> Result<Value, String> {
+        if into.is_none() && out.is_none() {
+            return Err(
+                "`create` writes somewhere: give `out` for a new package, or `into` to add to an existing one"
+                    .to_string(),
+            );
+        }
+        let registry = Registry::new();
+        let when = when_of(now, originator);
+        let settled = settle(&registry, name, inputs, choices, template, into.as_deref(), &when)?;
+        let aside = settled.aside;
+        let plan = settled.planned.map_err(|error| error.message())?;
+        let epc_name = match (out, &into) {
+            (Some(out), _) => package_name(out),
+            (None, Some(held)) => held
+                .path()
+                .map(|path| package_name(&path))
+                .unwrap_or_else(|| "package.epc".to_string()),
+            (None, None) => "package.epc".to_string(),
+        };
+        let mut fresh: Option<Package> = None;
+        let package: &mut Package = match into {
+            Some(held) => held,
+            None => {
+                let out = out.expect("checked above: no `into` means an `out`");
+                let mut made = Package::create(&epc_name)?;
+                made.set_data_root(data_root(out));
+                fresh.insert(made)
+            }
+        };
+        let made = apply::apply(&plan, &mut package.store, &when);
+        if made.written.is_empty() {
+            return Err(format!("nothing was written: {}", made.refused.join("; ")));
+        }
+        let save_notes = match out {
+            Some(out) => package.save_as(out)?,
+            None => Vec::new(),
+        };
+        let operation = registry.get(name).expect("the plan was made by this operation");
+        let step = manifest::step(name, operation, &plan, &made);
+        let run = manifest::Manifest::new(epc_name, manifest::data_files(&plan), None, vec![step]);
+        Ok(json!({
+            "manifest": serde_json::to_value(&run).map_err(|why| why.to_string())?,
+            "written": made.written.len(),
+            // What was replaced, written beside another of the same title, or
+            // judged non-conformant is news, never silence.
+            "replaced": made.replaced,
+            "versioned": made.versioned,
+            "invalid": made.invalid,
+            "refused": made.refused,
+            "superseded": made.superseded,
+            "notes": notes_of(&plan),
+            "setAside": aside,
+            "savedTo": out.map(|path| path.display().to_string()),
+            "saveNotes": save_notes,
+        }))
+    }
+
+    /// [`create`] into an existing package **file**: opened, written to, and
+    /// saved at `out` - which is required, since the source is never overwritten
+    /// behind the caller's back.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_in_file(
+        name: &str,
+        inputs: &[Input],
+        choices: &Map<String, Value>,
+        template: Option<&Input>,
+        into: &Path,
+        out: Option<&Path>,
+        now: Option<&str>,
+        originator: Option<&str>,
+    ) -> Result<Value, String> {
+        let Some(out) = out else {
+            return Err(
+                "`into` names a file: give `out` too, where the package is saved - the original is never overwritten"
+                    .to_string(),
+            );
+        };
+        let mut package = Package::open(into)?;
+        // The data files are written beside the saved package, as `--out` does.
+        package.set_data_root(data_root(out));
+        create(
+            name,
+            inputs,
+            choices,
+            template,
+            Some(&mut package),
+            Some(out),
+            now,
+            originator,
+        )
+    }
+
+    /// [`plan`] against a package **file**, opened to be read.
+    pub fn plan_in_file(
+        name: &str,
+        inputs: &[Input],
+        choices: &Map<String, Value>,
+        template: Option<&Input>,
+        into: &Path,
+        now: Option<&str>,
+        originator: Option<&str>,
+    ) -> Result<Value, String> {
+        let package = Package::open(into)?;
+        plan(name, inputs, choices, template, Some(&package), now, originator)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
