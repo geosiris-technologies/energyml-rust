@@ -796,4 +796,3 @@ fn the_identities_are_the_same_on_two_runs_of_the_same_input() {
     uuids.dedup();
     assert_eq!(uuids.len(), first.len());
 }
-

@@ -41,7 +41,7 @@
 //! A lattice is not reprojected (it would bend its axes), so a frame created here
 //! is the lattice's own system and `project` may only repeat `sourceEpsg`.
 //!
-//! The objects themselves are written by [`super::seismic_writer`]; this module
+//! The objects themselves are written by the crate-private `seismic_writer`; this module
 //! reads, measures, decides and reports.
 
 use std::borrow::Cow;
