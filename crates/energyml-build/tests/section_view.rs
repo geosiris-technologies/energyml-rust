@@ -713,6 +713,52 @@ fn a_frame_of_the_package_is_compatible_when_it_is_what_would_be_created() {
     assert!(energyml_build::crs::compatible_frames(&all, 32631).is_empty());
 }
 
+/// A time frame is compatible when it is what `crs` writes for a time axis:
+/// an `IsTime` compound counting down, in the unit of the times - read where
+/// a time system keeps it, never in the datum's length unit beside it.
+#[test]
+fn a_time_frame_of_the_package_is_compatible_only_in_the_unit_of_the_times() {
+    use energyml_build::crs::{Axis, compatible_frames_on};
+    use energyml_domain::crs::VerticalQuantity;
+    const COMPOUND: &str = "eml23.LocalEngineeringCompoundCrs";
+    let timed = |uuid: &str, down: bool, unit: &str| {
+        let mut one = frame(uuid, COMPOUND, down);
+        let crs = one.placement.as_mut().unwrap();
+        crs.vertical_quantity = VerticalQuantity::Time;
+        // As an eml 2.3 compound reads: the time unit moved to `time_uom`,
+        // the datum's metres left in `vertical_uom`.
+        crs.time_uom = Some(unit.into());
+        one
+    };
+    let all = [
+        timed("a-ms", true, "ms"),
+        timed("b-s", true, "s"),
+        timed("c-up", false, "ms"),
+        frame("d-depth", COMPOUND, true),
+        frame("e-up", COMPOUND, false),
+    ];
+    let uuids = |found: Vec<&energyml_build::pieces::Known>| -> Vec<String> {
+        found
+            .iter()
+            .map(|k| k.reference.as_ref().unwrap().uuid.clone())
+            .collect()
+    };
+    assert_eq!(
+        uuids(compatible_frames_on(&all, 2154, &Axis::Time("ms".into()))),
+        ["a-ms"]
+    );
+    assert_eq!(
+        uuids(compatible_frames_on(&all, 2154, &Axis::Time("s".into()))),
+        ["b-s"]
+    );
+    assert!(compatible_frames_on(&all, 32631, &Axis::Time("ms".into())).is_empty());
+    // And a length geometry is never written in a time frame.
+    assert_eq!(
+        uuids(compatible_frames_on(&all, 2154, &Axis::Depth)),
+        ["e-up", "d-depth"]
+    );
+}
+
 /// Stored in a frame of the package counting down, the elevation is written as
 /// its depth - the lines are at 35 m above the datum either way.
 #[test]
