@@ -103,6 +103,7 @@ mod refusals;
 mod representation_set;
 mod roundtrip_mesh;
 mod section_view;
+mod seismic_horizon;
 mod selection;
 mod series_readback;
 mod shape_placement;

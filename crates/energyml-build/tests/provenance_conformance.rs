@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 
 use energyml_build::apply::{Made, apply, apply_with};
 use energyml_build::operation::{Choices, Identity, Need, Registry, Slot, When};
-use energyml_build::pieces::Pieces;
+use energyml_build::pieces::{Pieces, Source};
 use energyml_domain::activity::{ActivityRecord, TemplateRecord, conformance, read_activity, read_template};
 use energyml_storage::EpcStore;
 
@@ -304,6 +304,41 @@ fn answer(slot: &Slot) -> Option<Value> {
     })
 }
 
+/// A 2 x 2 horizon export, as the format writes one: the `Item:` block, the three
+/// single values, then `inline,crossline,x,y,z` rows. Its system name carries
+/// `_P23031_`, so `sourceEpsg` is suggested from it and needs no answer. Four
+/// samples on a 10 m lattice are the least `energyml_analysis::seismic_lattice`
+/// accepts as one.
+fn seismic_horizon_pieces() -> Pieces {
+    let text = "# Source cartographic system name: ED50_UTM31N_P23031_T1133
+                #   Default delimiter:\",\"
+                #     local delimiter:\",\"
+                #     Item:surveyName                line number: 3 delimiter field number: 1
+                #     Item:horizonName               line number: 4 delimiter field number: 1
+                #     Item:dataDomain                line number: 5 delimiter field number: 1
+                #     Item:line                      line number: 6 delimiter field number: 1
+                #     Item:trace                     line number: 6 delimiter field number: 2
+                #     Item:x                         line number: 6 delimiter field number: 3
+                #     Item:y                         line number: 6 delimiter field number: 4
+                #     Item:z                         line number: 6 delimiter field number: 5
+                SURVEY_A
+TOP_A
+TIME
+                100,20,431964.0,6348566.0,2380.5
+                100,21,431964.0,6348576.0,2381.5
+                101,20,431974.0,6348566.0,2390.5
+                101,21,431974.0,6348576.0,2391.5
+";
+    Pieces::empty().with(
+        "file",
+        Source::Document {
+            name: "horizon.dat".to_string(),
+            content_type: None,
+            bytes: text.as_bytes().to_vec(),
+        },
+    )
+}
+
 /// What the generic feeder makes of an operation: the bag of its inputs and an
 /// answer for each required setting that has no suggestion.
 fn fed(registry: &Registry, name: &str) -> (Pieces, Choices) {
@@ -312,11 +347,20 @@ fn fed(registry: &Registry, name: &str) -> (Pieces, Choices) {
         // Its content is checked, not only its shape: the exemplar of the
         // operation's own tests.
         sigeol_pieces()
+    } else if name == "seismic-horizon" {
+        // The generic feeder would make a file of placeholder text, which is
+        // not an export: the operation reads the header, so it is given one.
+        seismic_horizon_pieces()
     } else {
         bag_for(&operation.takes())
     };
     let slots = operation.needs(&pieces);
     let mut choices = Choices::new();
+    if name == "seismic-horizon" {
+        // The unit of z is never assumed, not even for a TIME export, so it is
+        // not suggested either: it is the one answer the operation needs.
+        choices = choices.set("zUom", "ms");
+    }
     for slot in &slots {
         // A slot that cannot act is neither required nor filled: answering it
         // anyway is a contradiction the settle refuses. Whether it acts is
@@ -402,7 +446,7 @@ fn every_operation_writes_an_activity_its_template_accepts() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // The negative check: a feeder that feeds nothing would pass the loop.
-    // 83 operations in the registry, 48 in `NOT_FED`: 35 are expected to be
+    // 84 operations in the registry, 48 in `NOT_FED`: 36 are expected to be
     // fed; the floor is that minus a margin of 2.
     assert!(checked >= 33, "only {checked} operation(s) were fed");
 }

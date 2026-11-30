@@ -67,6 +67,8 @@ pub mod remesh;
 pub mod representation_set;
 pub mod resurface;
 pub mod section_view;
+pub mod seismic_horizon;
+mod seismic_writer;
 pub mod sigeol;
 pub mod sigeol_boreholes;
 pub mod stratigraphy;
@@ -169,6 +171,7 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(table_link::TableLink),
         crate::operation::typed(business_associate::BusinessAssociate),
         crate::operation::typed(wells_from_table::WellsFromTable),
+        crate::operation::typed(seismic_horizon::SeismicHorizon),
         crate::operation::typed(wellheads::Wellheads),
         crate::operation::typed(properties_from_table::PropertiesFromTable),
         crate::operation::typed(wells_and_properties::WellsAndProperties),
