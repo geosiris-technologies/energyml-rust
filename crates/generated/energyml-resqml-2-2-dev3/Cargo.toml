@@ -6,7 +6,7 @@
 [package]
 name = "energyml-resqml-2-2-dev3"
 description = "Rust bindings for resqml 2.2_dev3, generated from the Energistics XSD schemas."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,4 +15,4 @@ repository.workspace = true
 [dependencies]
 energyml-core = { workspace = true }
 energyml-derive = { workspace = true }
-energyml-eml-2-2 = { path = "../energyml-eml-2-2", version = "0.5.0-alpha.1" }
+energyml-eml-2-2 = { path = "../energyml-eml-2-2", version = "0.4.0" }

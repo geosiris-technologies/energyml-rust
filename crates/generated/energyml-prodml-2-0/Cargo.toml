@@ -8,7 +8,7 @@
 [package]
 name = "energyml-prodml-2-0"
 description = "Rust bindings for prodml 2.0, generated from the Energistics XSD schemas."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -17,4 +17,4 @@ repository.workspace = true
 [dependencies]
 energyml-core = { workspace = true }
 energyml-derive = { workspace = true }
-energyml-eml-2-1 = { path = "../energyml-eml-2-1", version = "0.5.0-alpha.1" }
+energyml-eml-2-1 = { path = "../energyml-eml-2-1", version = "0.4.0" }

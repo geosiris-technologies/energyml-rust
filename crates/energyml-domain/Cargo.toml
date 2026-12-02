@@ -1,7 +1,7 @@
 [package]
 name = "energyml-domain"
 description = "Version-agnostic EnergyML concepts: units of measure and coordinate reference systems."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 # Spelled out rather than inherited: wasm-pack parses the manifests of a
@@ -24,7 +24,7 @@ autotests = false
 energyml-core = { workspace = true }
 # Only for the `ObjectSource` impl over `EpcStore`: the orphan rule puts it
 # either here or in the storage crate, and storage must not know about CRS.
-energyml-storage = { path = "../energyml-storage", version = "0.5.0-alpha.1" }
+energyml-storage = { path = "../energyml-storage", version = "0.4.0" }
 thiserror = "2.0"
 # The metadata spec is a JSON file a person writes; parsing it by hand is
 # exactly the kind of thing that goes subtly wrong.
