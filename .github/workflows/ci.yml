@@ -85,7 +85,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: The product shares one version, internal requirements are current
+      - name: Every crate has its own version, internal requirements are satisfied
         shell: bash
         run: |
           python3 - <<'EOF'
@@ -174,7 +174,6 @@ jobs:
               for e in errors:
                   print(f"::error::{e}")
               sys.exit(1)
-          print("product:", product)
           print(f"{len(versions)} crates, internal requirements current")
           EOF
 
