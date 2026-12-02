@@ -17,10 +17,14 @@
 //!
 //! **There is no RGB type.** Every colour in the standard is an `HsvColor`,
 //! and the schema puts **no bounds** on its four numbers - no
-//! `minInclusive`, no `maxInclusive`, just a link to Wikipedia. The corpus is
-//! consistent with hue in 0-360 and the rest in 0-1, so that is what [`Hsv`]
-//! validates, and a colour outside it is refused by name rather than silently
-//! producing a different one.
+//! `minInclusive`, no `maxInclusive`, just a link to Wikipedia (RESQML TRG 2.2
+//! section 4.21 `HsvColor`: *"Hue of the color in the HSV model"*, and nothing of its unit).
+//! Saturation, value and alpha are read in 0-1; the hue is read in degrees, 0-360, **unless
+//! the colours it belongs to say it is a fraction of a turn** - one producer writes
+//! 0.602 for a blue, which in degrees would be a red. The unit is decided by
+//! [`hue_unit`] (`energyml_core::color::hue_unit`, a pure function the translator shares), **by a set of colours and never by one colour alone**, and a reading in
+//! turns is always said (see [`HUE_IN_TURNS`]). A colour outside the bounds is
+//! refused by name rather than silently producing a different one.
 //!
 //! # What decides which colour applies - the cascade
 //!
@@ -30,13 +34,17 @@
 //! nothing. So the rule is this repository's, written down in ADR-0009:
 //!
 //! 1. a `ColorInformation` whose target **is the property** being drawn;
-//! 2. one targeting **its property kind**, then the kind's **parents**, in
+//! 2. for a category property, one whose target is **the table of its
+//!    `CategoryLookup`** ([`Cascade::resolve_category`], ADR-0050): its map is
+//!    indexed by the table's keys, and its `ValueVectorIndex` names a **column**
+//!    of the table;
+//! 3. one targeting **its property kind**, then the kind's **parents**, in
 //!    order;
-//! 3. the representation's own `DefaultGraphicalInformation`, for the element
+//! 4. the representation's own `DefaultGraphicalInformation`, for the element
 //!    being drawn, then for the whole object;
-//! 4. the same on its **interpretation**;
-//! 5. the same on its **feature**;
-//! 6. nothing - and then it is `None`, never an invented colour.
+//! 5. the same on its **interpretation**;
+//! 6. the same on its **feature**;
+//! 7. nothing - and then it is `None`, never an invented colour.
 //!
 //! Two guarantees come with it. The result always says **which level** it came
 //! from, so an application can refuse an inherited colour rather than have the
@@ -46,7 +54,9 @@
 //! # `ValueVectorIndex` is an index into the data
 //!
 //! It selects the component of a vector-valued property, the same index space
-//! `LabelPerComponent` labels - **not** an entry of the colour map. The
+//! `LabelPerComponent` labels - **not** an entry of the colour map. (On an entry
+//! whose target is a **table**, the data it indexes are the table's columns: see
+//! [`Cascade::table_decision`].) The
 //! decisive argument is in the schema: `ContourLineSetInformation` carries
 //! `ValueVectorIndex` and has no `ColorMap` at all. Reading it as a palette
 //! index turns a 5 000-node gradient into one flat colour, which is exactly
@@ -63,10 +73,42 @@ use crate::error::{Error, Result};
 use crate::inherit::uuid_of_identity;
 use crate::scan;
 use crate::source::ObjectSource;
+use crate::table::Table;
+
+mod value_colours;
+pub use value_colours::{ColourRefusal, ColourSource, ValueColours};
 
 // ---------------------------------------------------------------------------
 // The colour itself
 // ---------------------------------------------------------------------------
+
+/// What a note says when the hues of a set of colours were read as fractions of a turn.
+pub const HUE_IN_TURNS: &str = "hue read as a fraction of a turn";
+
+/// What a note says when a `ColorInformation` names its colour map by an element of the draft of RESQML 2.2 (`v2.2_dev3`:
+/// `DiscreteColorMap`, `ContinuousColorMap`), where the released schema has only `ColorMap`.
+pub const DRAFT_MAP_ELEMENT: &str = "colour map named by an element of the draft of RESQML 2.2";
+
+pub use energyml_core::color::{HueUnit, hue_unit, to_degrees};
+
+/// Settle the hues of one set of colours: decide their unit ([`hue_unit`]) and, in turns, bring each to degrees.
+/// `Some(n)` is the number of hues that were read as fractions of a turn, for the note.
+fn settle_hues(colours: &mut [&mut Hsv]) -> Option<usize> {
+    let hues: Vec<f64> = colours.iter().map(|colour| colour.hue).collect();
+    let unit = hue_unit(&hues);
+    if unit != HueUnit::Turns {
+        return None;
+    }
+    for colour in colours.iter_mut() {
+        colour.hue = to_degrees(colour.hue, unit);
+    }
+    Some(hues.len())
+}
+
+/// The note of a set read in turns: what it was about and how many hues.
+fn turns_note(what: &str, count: usize) -> String {
+    format!("{what}: {HUE_IN_TURNS}: all {count} hues lie in 0-1")
+}
 
 /// A colour as the standard stores it.
 ///
@@ -75,7 +117,8 @@ use crate::source::ObjectSource;
 /// wrong colour.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Hsv {
-    /// 0-360 degrees.
+    /// 0-360 degrees - whatever unit the file wrote it in ([`HueUnit`]): [`ColorMap::read`] and
+    /// [`GraphicalSet::read`] bring a hue written in turns to degrees.
     pub hue: f64,
     /// 0-1.
     pub saturation: f64,
@@ -417,8 +460,15 @@ pub struct ColorMap {
 }
 
 impl ColorMap {
-    /// Read a colour map object.
+    /// Read a colour map object. The hues are brought to degrees ([`HueUnit`]); [`ColorMap::read_noted`] says when
+    /// that took a reading in turns.
     pub fn read(object: &dyn Reflect) -> Result<ColorMap> {
+        ColorMap::read_noted(object).map(|(map, _)| map)
+    }
+
+    /// [`ColorMap::read`], and what it had to say: one note when the hues of the map (its entries and its null, above
+    /// and below colours, **all of them together**) were read as fractions of a turn.
+    pub fn read_noted(object: &dyn Reflect) -> Result<(ColorMap, Vec<String>)> {
         let name = object.type_info().name;
         let uuid = identity::uuid_of_reflect(object)
             .ok_or_else(|| Error::malformed(name, "a colour map with no uuid"))?
@@ -492,19 +542,44 @@ impl ColorMap {
                 None => Ok(None),
             }
         };
+        let mut null_color = optional_color("NullColor")?;
+        let mut above_max = optional_color("AboveMaxColor")?;
+        let mut below_min = optional_color("BelowMinColor")?;
+        let title = object
+            .field("Citation")
+            .and_then(|f| f.as_object())
+            .and_then(|citation| text(citation, "Title"));
 
-        Ok(ColorMap {
-            title: object
-                .field("Citation")
-                .and_then(|f| f.as_object())
-                .and_then(|citation| text(citation, "Title")),
-            continuous,
-            stops,
-            null_color: optional_color("NullColor")?,
-            above_max: optional_color("AboveMaxColor")?,
-            below_min: optional_color("BelowMinColor")?,
-            uuid,
-        })
+        // One unit for the whole map: the hues of its entries and of its three other colours, together.
+        let mut every: Vec<&mut Hsv> = stops.iter_mut().map(|stop| &mut stop.color).collect();
+        every.extend(null_color.iter_mut());
+        every.extend(above_max.iter_mut());
+        every.extend(below_min.iter_mut());
+        let notes: Vec<String> = settle_hues(&mut every)
+            .map(|count| {
+                turns_note(
+                    &format!(
+                        "colour map {uuid}{}",
+                        title.as_deref().map(|t| format!(" ({t})")).unwrap_or_default()
+                    ),
+                    count,
+                )
+            })
+            .into_iter()
+            .collect();
+
+        Ok((
+            ColorMap {
+                title,
+                continuous,
+                stops,
+                null_color,
+                above_max,
+                below_min,
+                uuid,
+            },
+            notes,
+        ))
     }
 
     /// The lowest and highest index of the stops.
@@ -542,6 +617,20 @@ impl ColorMap {
     /// once to say why.
     pub fn sample(&self, value: Option<f64>, scaling: &Scaling) -> Option<Rgba> {
         self.try_sample(value, scaling).unwrap_or(None)
+    }
+
+    /// The colour of the **category whose key is `key`**: the entry whose index
+    /// is exactly that key, and nothing otherwise. A map colouring a table is
+    /// indexed by the table's keys (ADR-0050); the nearest-lower rule of
+    /// [`ColorMap::sample`] would give a key that has no entry the colour of
+    /// another category, which is a colour the file does not state. The scaling
+    /// (`MinMax`, logarithm, reverse) places a measure on a map and has no say
+    /// about a key.
+    pub fn sample_key(&self, key: f64) -> Option<Rgba> {
+        self.stops
+            .iter()
+            .find(|stop| stop.index == key)
+            .map(|stop| stop.color.to_rgba())
     }
 
     /// Whether this map can place values under this scaling at all - a refusal
@@ -1211,7 +1300,36 @@ impl GraphicalSet {
                 information,
             });
         }
+        // One unit for the constant colours of the whole set - a colour alone decides nothing - and a note when it is turns.
+        let mut constants: Vec<&mut Hsv> = Vec::new();
+        for entry in &mut set.entries {
+            if let Information::Default { elements, .. } = &mut entry.information {
+                constants.extend(
+                    elements
+                        .iter_mut()
+                        .filter_map(|info| info.constant_color.as_mut()),
+                );
+            }
+        }
+        if let Some(count) = settle_hues(&mut constants) {
+            let uuid = identity::uuid_of_reflect(object).unwrap_or_default();
+            set.notes
+                .push(turns_note(&format!("graphical information set {uuid}"), count));
+        }
         set
+    }
+
+    /// How many entries name their colour map by an element of the draft of RESQML 2.2 ([`DRAFT_MAP_ELEMENT`]), and the
+    /// first of their notes.
+    pub fn draft_map_elements(&self) -> Option<(usize, &str)> {
+        let mut found = self.notes.iter().filter(|note| note.contains(DRAFT_MAP_ELEMENT));
+        let first = found.next()?;
+        Some((1 + found.count(), first.as_str()))
+    }
+
+    /// Whether the constant colours of this set were read as fractions of a turn ([`HUE_IN_TURNS`]).
+    pub fn hue_in_turns(&self) -> bool {
+        self.notes.iter().any(|note| note.contains(HUE_IN_TURNS))
     }
 
     /// Entries decorating one object, latest first.
@@ -1246,6 +1364,9 @@ impl GraphicalSet {
 pub enum Level {
     /// A `ColorInformation` on the property itself.
     Property,
+    /// One on the table of the property's `CategoryLookup`: the map is indexed by
+    /// the table's keys ([`Cascade::table_decision`]).
+    CategoryTable,
     /// One on the property's kind, or on an ancestor of that kind.
     PropertyKind,
     /// The representation's own default information.
@@ -1265,6 +1386,7 @@ impl std::fmt::Display for Level {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Level::Property => "the property",
+            Level::CategoryTable => "the table of its categories",
             Level::PropertyKind => "the property kind",
             Level::Representation => "the representation",
             Level::Interpretation => "the interpretation",
@@ -1427,7 +1549,7 @@ struct MapMemory {
     /// The data address of the source the maps were read from.
     source: usize,
     /// `u:<uri>` or `i:<uuid>`, as the entry names the map.
-    by_address: HashMap<String, ColorMap>,
+    by_address: HashMap<String, (ColorMap, Vec<String>)>,
 }
 
 /// Which entries of a set target each object: lowercase uuid → positions, in
@@ -1663,6 +1785,61 @@ impl<'a> Cascade<'a> {
         Ok(None)
     }
 
+    /// The colour map a `ColorInformation` gives **the table of a category
+    /// property's `CategoryLookup`** (`table` is the table's address, as the
+    /// property names it).
+    ///
+    /// The map's entries are indexed by the table's **keys** (a `DiscreteColorMap`
+    /// entry `index` is the key of a row), and `ValueVectorIndex` designates the
+    /// **column** of the table the map colours, counting the key column or columns
+    /// first, as [`crate::table::Table`] orders them (`1` is the label column of a
+    /// two-column table in either form: `ColumnBasedTable` in 2.2,
+    /// `StringTableLookup` in 2.0.1). Absent, it means the table as a whole.
+    ///
+    /// **An index that cannot be placed is refused by name**: a column the table
+    /// does not have, a table keyed on several columns (a map indexes a row by one
+    /// key), a column asked for of a table the package does not hold.
+    /// `Ok(None)`: nothing targets the table.
+    pub fn table_decision(&self, table: &str, objects: &dyn ObjectSource) -> Result<Option<Decision>> {
+        let mut notes = Vec::new();
+        let Some(decision) = self.color_information_on(table, Level::CategoryTable, objects, &mut notes)?
+        else {
+            return Ok(None);
+        };
+        if let Paint::Mapped {
+            value_vector_index, ..
+        } = &decision.paint
+        {
+            check_table_column(table, *value_vector_index, objects)?;
+        }
+        Ok(Some(decision))
+    }
+
+    /// [`Cascade::resolve`] for a **category property** whose table is `table`: the
+    /// property's own `ColorInformation` first (the author's word about these
+    /// codes), then the one on its table ([`Cascade::table_decision`]), then what
+    /// `resolve` finds - the kind, the representation and above. The table comes
+    /// before the kind because it is about *these* categories and the kind is
+    /// about every property of that sort.
+    pub fn resolve_category(
+        &self,
+        request: &Request<'_>,
+        table: &str,
+        objects: &dyn ObjectSource,
+    ) -> Result<Option<Decision>> {
+        let mut notes = Vec::new();
+        if let Some(property) = request.property
+            && let Some(decision) =
+                self.color_information_on(property, Level::Property, objects, &mut notes)?
+        {
+            return Ok(Some(decision));
+        }
+        if let Some(decision) = self.table_decision(table, objects)? {
+            return Ok(Some(decision));
+        }
+        self.resolve(request, objects)
+    }
+
     /// A `ColorInformation` targeting one object.
     pub(crate) fn color_information_on(
         &self,
@@ -1718,11 +1895,18 @@ impl<'a> Cascade<'a> {
                         ));
                         continue;
                     };
-                    let map = ColorMap::read(object.as_reflect())?;
-                    self.maps.borrow_mut().by_address.insert(address, map.clone());
-                    map
+                    let read = ColorMap::read_noted(object.as_reflect())?;
+                    self.maps.borrow_mut().by_address.insert(address, read.clone());
+                    read
                 }
             };
+            // What reading the map had to say (its hues in turns) goes with every decision it gives.
+            let (map, read_notes) = map;
+            for note in read_notes {
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
             return Ok(Some(Decision {
                 paint: Paint::Mapped {
                     map: Box::new(map),
@@ -1934,6 +2118,43 @@ impl<'a> Cascade<'a> {
 /// crate's narrow scanner rather than by pulling in an XML parser. What it
 /// cannot make sense of becomes [`Information::Other`] **with a note**, and
 /// keeps its position, because `Active*InformationIndex` counts these.
+/// The refusals of a colour map on a table: what [`Cascade::table_decision`] checks.
+fn check_table_column(table: &str, column: Option<u64>, objects: &dyn ObjectSource) -> Result<()> {
+    let Some(object) = objects.object_at(table) else {
+        return match column {
+            None => Ok(()),
+            Some(column) => Err(Error::malformed(
+                table,
+                format!(
+                    "a colour map names column {column} of a table the package does not hold, so the column cannot be placed"
+                ),
+            )),
+        };
+    };
+    let read = Table::read(object.as_reflect())?;
+    let keys = read.keys().len();
+    if keys > 1 {
+        return Err(Error::malformed(
+            table,
+            format!(
+                "the table is keyed on {keys} columns, and the entries of a colour map index a row by one key"
+            ),
+        ));
+    }
+    if let Some(column) = column
+        && column >= read.columns.len() as u64
+    {
+        return Err(Error::malformed(
+            table,
+            format!(
+                "`ValueVectorIndex` {column} names no column of the table, which has {} (the key column counts, from 0)",
+                read.columns.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn read_raw_entry(raw: &AnyXml, position: usize, notes: &mut Vec<String>) -> Entry {
     let content = raw.content.as_str();
     // `xsi:type` is what says which subtype this is; it sits on the carrying
@@ -2022,7 +2243,21 @@ fn read_raw_entry(raw: &AnyXml, position: usize, notes: &mut Vec<String>) -> Ent
                 reverse: scan::element_text(content, "UseReverseMapping")
                     .is_some_and(|text| text.trim().eq_ignore_ascii_case("true")),
             },
-            map: scan::section(content, "ColorMap").and_then(|map| scan::element_text(map, "Uuid")),
+            // The reference to the map is `ColorMap` in the released schema; the 2.2 draft (`v2.2_dev3`) split it
+            // into `DiscreteColorMap` and `ContinuousColorMap`, and packages written against the draft carry those.
+            // One reference, whichever of the three names holds it.
+            map: ["ColorMap", "DiscreteColorMap", "ContinuousColorMap"]
+                .iter()
+                .find_map(|name| scan::section(content, name).map(|section| (*name, section)))
+                .and_then(|(name, map)| {
+                    if name != "ColorMap" {
+                        // Read all the same - and said: the released schema has no such element (`check` warns of it).
+                        notes.push(format!(
+                            "entry {position}: {DRAFT_MAP_ELEMENT} (`{name}`, v2.2_dev3), where the released schema has `ColorMap`"
+                        ));
+                    }
+                    scan::element_text(map, "Uuid")
+                }),
             value_vector_index: raw_f64(content, "ValueVectorIndex").map(|v| v as u64),
         }
     } else {

@@ -847,8 +847,38 @@ pub enum FrameKind {
 /// up, which is what would have been created. Then by title, for a stable
 /// order.
 pub fn compatible_frames(candidates: &[crate::pieces::Known], projected: i64) -> Vec<&crate::pieces::Known> {
+    compatible_frames_on(candidates, projected, &Axis::Elevation)
+}
+
+/// The same judgement for a geometry whose third ordinate is on `axis`.
+///
+/// A length axis ([`Axis::Elevation`], [`Axis::Depth`]) is judged as
+/// [`compatible_frames`] says, up and down both accepted. A **time** axis asks
+/// for the frame [`build`] writes with [`Axis::Time`]: an `IsTime` compound
+/// counting **down**, in the very unit the times are in. A unit is compared,
+/// never converted: a frame in seconds is another frame for times in
+/// milliseconds, and taking it would write every value a thousand times too
+/// large in its own reading. The ordering is the one above.
+pub fn compatible_frames_on<'a>(
+    candidates: &'a [crate::pieces::Known],
+    projected: i64,
+    axis: &Axis,
+) -> Vec<&'a crate::pieces::Known> {
     use energyml_domain::crs::{VerticalDirection, VerticalQuantity};
     let metres = |uom: &Option<String>| uom.as_deref().is_some_and(|u| u.eq_ignore_ascii_case("m"));
+    let vertical = |crs: &energyml_domain::crs::Crs| match axis {
+        Axis::Elevation | Axis::Depth => {
+            crs.vertical_quantity == VerticalQuantity::Length && metres(&crs.vertical_uom)
+        }
+        // `vertical_axis_uom`, never `vertical_uom`: on a time system the
+        // latter is the datum's length unit, and a millisecond read there
+        // becomes a metre.
+        Axis::Time(unit) => {
+            crs.vertical_quantity == VerticalQuantity::Time
+                && crs.vertical_direction == VerticalDirection::Down
+                && crs.vertical_axis_uom().is_some_and(|u| u == unit.as_str())
+        }
+    };
     let mut out: Vec<&crate::pieces::Known> = candidates
         .iter()
         .filter(|known| {
@@ -862,9 +892,8 @@ pub fn compatible_frames(candidates: &[crate::pieces::Known], projected: i64) ->
                 && crs.y_offset.abs() < 1e-9
                 && crs.z_offset.abs() < 1e-9
                 && crs.areal_rotation.abs() < 1e-12
-                && crs.vertical_quantity == VerticalQuantity::Length
                 && metres(&crs.horizontal_uom)
-                && metres(&crs.vertical_uom)
+                && vertical(crs)
         })
         .collect();
     let down = |known: &crate::pieces::Known| {

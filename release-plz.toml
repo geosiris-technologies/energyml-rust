@@ -1,19 +1,22 @@
 # release-plz: version bumps, changelogs and publication to crates.io.
 # Docs: https://release-plz.dev/docs/config
+#
+# Every crate has its own version (its own `version = "..."`, no workspace version)
+# and is bumped only when it, or a crate it depends on, changed. The product (the
+# `energyml` command, the Python wheel and the `energyml` facade crate) shares one
+# number through `version_group`, and the GitHub release `vX.Y.Z` names it.
 
 [workspace]
 # One changelog per published crate, written from conventional commits.
 changelog_update = true
-# Open release pull requests; tag and publish after merging.
+# Never a GitHub release from release-plz: each one would fire release-cli, python
+# and docker. A maintainer publishes the product release by hand (docs/releasing.md).
 git_release_enable = false
-# Off for the 0.3.0 release: cargo-semver-checks builds each crate's published
-# version as the baseline, and every published 0.2.0 needs `zip = "^7"`, whose
-# releases were all yanked (October 2026), so no baseline builds. The version comes
-# from the conventional commits (`feat!` makes it 0.3.0). Back on once 0.3.0, on
-# zip 9, is the baseline.
-semver_check = false
-# Tag format: <crate>-v<version> (for example energyml-cli-v0.2.0), which is what
-# the release-cli workflow listens for.
+# The baseline of each crate is its last published version. The earlier reason for
+# switching this off (a 0.2.0 baseline needing the yanked `zip ^7`) is gone: 0.3.0
+# and 0.4.0 are on zip 9, so the 0.4.0 baseline builds.
+semver_check = true
+# Tag format: <crate>-v<version> (for example energyml-cli-v0.4.0).
 git_tag_name = "{{ package }}-v{{ version }}"
 publish_timeout = "10m"
 
@@ -28,25 +31,40 @@ name = "energyml-roundtrip"
 publish = false
 release = false
 
+# Proc-macro crates: their public API is macros, whose generated code the semver
+# check does not see. A change to what a derive emits is a breaking change for the
+# crates that use it, decided by hand (see CONTRIBUTING.md).
 [[package]]
-name = "energyml-python"
-# Published to PyPI by the python workflow, not to crates.io. It is still tagged
-# (python-v*) by hand when a wheel release is wanted.
-publish = false
-release = false
+name = "energyml-derive"
+semver_check = false
 
+[[package]]
+name = "energyml-build-derive"
+semver_check = false
+
+# The product: one number for the three crates below. release-plz applies the group
+# only to members that have changes (or that depend on one that does), so a member
+# left behind is caught by the `product-versions` job in ci.yml.
 [[package]]
 name = "energyml-cli"
-# The binary release is built by workflows/release-cli.yml from the energyml-cli-v* tag.
-git_release_enable = false
-# Not published by the workflow for 0.4.0: it depends on energyml-views, which is not on
-# crates.io yet. A maintainer publishes it by hand right after energyml-views (see
-# docs/releasing.md, "first publication"); the mark goes once both are out.
-publish = false
+version_group = "product"
+# The binary release is built by workflows/release-cli.yml from the `vX.Y.Z` release,
+# whose tag must equal this crate's version (checked in release-plz.yml).
+# A binary crate with a thin library: the check has nothing useful to compare.
+semver_check = false
 
 [[package]]
-name = "energyml-views"
-# A new crate: its first publication is done once by a maintainer with a short-lived token,
-# then trusted publishing is configured on crates.io and this mark is removed (docs/releasing.md).
-# Its version and changelog still move with the release.
+name = "energyml"
+version_group = "product"
+
+[[package]]
+name = "energyml-python"
+version_group = "product"
+# Published to PyPI by the python workflow, not to crates.io. It is released (so its
+# version moves with the group) but not published, and not tagged: the wheel is built
+# from the `vX.Y.Z` release, or from a hand-made `python-vX.Y.Z` tag.
+release = true
 publish = false
+git_tag_enable = false
+# A cdylib for pyo3: no Rust API to compare.
+semver_check = false

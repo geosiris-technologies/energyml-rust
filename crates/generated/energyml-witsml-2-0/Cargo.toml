@@ -7,7 +7,7 @@
 [package]
 name = "energyml-witsml-2-0"
 description = "Rust bindings for witsml 2.0, generated from the Energistics XSD schemas."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

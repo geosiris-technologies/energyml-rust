@@ -1,7 +1,7 @@
 [package]
 name = "energyml-tests"
 description = "End-to-end tests over the generated EnergyML crates, and the cross-audit that confronts the readers with each other."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

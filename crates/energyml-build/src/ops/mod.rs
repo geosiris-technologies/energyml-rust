@@ -30,6 +30,8 @@ pub mod export_media;
 pub mod extend;
 pub mod extend_boreholes;
 pub mod fault;
+pub mod fault_polygons;
+pub mod fault_sticks;
 pub mod fault_throw;
 pub mod faulted_grid;
 pub mod fluid_sample;
@@ -67,6 +69,9 @@ pub mod remesh;
 pub mod representation_set;
 pub mod resurface;
 pub mod section_view;
+pub mod seismic_horizon;
+pub mod seismic_horizons;
+mod seismic_writer;
 pub mod sigeol;
 pub mod sigeol_boreholes;
 pub mod stratigraphy;
@@ -84,6 +89,7 @@ pub mod triangles;
 pub mod triangulate;
 pub mod well;
 pub mod well_logs;
+pub mod well_markers;
 pub mod well_plan;
 pub mod wellheads;
 pub mod wells_and_properties;
@@ -117,6 +123,8 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(project::Project),
         crate::operation::typed(loft::Loft),
         crate::operation::typed(fault::FaultFromSticks),
+        crate::operation::typed(fault_sticks::FaultSticks),
+        crate::operation::typed(fault_polygons::FaultPolygons),
         crate::operation::typed(fault_throw::FaultThrow),
         crate::operation::typed(delete_nodes::DeleteNodes),
         crate::operation::typed(clip::Clip),
@@ -169,6 +177,8 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(table_link::TableLink),
         crate::operation::typed(business_associate::BusinessAssociate),
         crate::operation::typed(wells_from_table::WellsFromTable),
+        crate::operation::typed(seismic_horizon::SeismicHorizon),
+        crate::operation::typed(seismic_horizons::SeismicHorizons),
         crate::operation::typed(wellheads::Wellheads),
         crate::operation::typed(properties_from_table::PropertiesFromTable),
         crate::operation::typed(wells_and_properties::WellsAndProperties),
@@ -176,6 +186,7 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(extend_boreholes::ExtendBoreholes),
         crate::operation::typed(well_logs::WellLogs),
         crate::operation::typed(computed_tops::ComputedTops),
+        crate::operation::typed(well_markers::WellMarkers),
         crate::operation::typed(media::Media),
         crate::operation::typed(attach::Attach),
         crate::operation::typed(section_view::SectionView),

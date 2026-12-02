@@ -27,6 +27,7 @@ for one in pkg.find("TriangulatedSetRepresentation"):
 | `energyml.rust.epc` | open, create, list, query, read, edit and write an EPC and its arrays; reference graph; `check` |
 | `energyml.rust.model` | `types`, `describe`, `template` |
 | `energyml.rust.resqml` | geometry, properties, export to OBJ, CSV, GeoJSON, VTK |
+| `energyml.rust.operations` | list, plan and create with every operation of `energyml-build`, by name (the door `energyml create` opens); an input records the `source` you give, such as a catalogue record id |
 
 ETP is not part of this wheel.
 

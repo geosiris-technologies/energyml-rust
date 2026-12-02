@@ -32,7 +32,8 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+# No shared version: each crate states its own and is published only when
+# it changes (docs/releasing.md).
 edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"

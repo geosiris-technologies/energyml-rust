@@ -46,7 +46,7 @@ The examples below use **Lutetia**, a synthetic reference model kept in its own 
 use std::sync::Arc;
 use energyml::storage::EpcStore;
 
-// Needs `energyml = { version = "0.3", features = ["all"] }` (or the versions you read):
+// Needs `energyml` from its latest release, with `features = ["all"]` (or the versions you read):
 // the registry lists the schema versions whose feature is on.
 let registry = Arc::new(energyml::schemas::all());
 let store = EpcStore::open("Lutetia.epc", registry)?;

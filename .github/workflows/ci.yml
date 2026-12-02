@@ -69,6 +69,130 @@ jobs:
         shell: bash
         run: bash scripts/fmt.sh --check
 
+  # Versions are per crate (no workspace version). Two things must still hold, and
+  # neither needs a compilation:
+  #  - energyml-cli, energyml-python and energyml carry the same version: the product
+  #    number the release `vX.Y.Z` names (release-plz applies `version_group` only to
+  #    members that changed, so a member can be left behind);
+  #  - every `path + version` requirement on a crate of this repository is that
+  #    crate's current version: a stale one makes a graph that cannot be published.
+  # The pre-release script (scripts/prerelease.sh) on a throwaway repository of fake crates:
+  # changed crates found, requirements aligned, pre-release tags ranked below their release.
+  prerelease-script:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/prerelease.test.sh
+
+  product-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The product shares one version, internal requirements are current
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import pathlib, sys, tomllib
+
+          root = pathlib.Path(".")
+          errors = []
+
+
+          def load(path):
+              with open(path, "rb") as f:
+                  return tomllib.load(f)
+
+
+          def own_version(manifest, path):
+              version = manifest.get("package", {}).get("version")
+              if not isinstance(version, str):
+                  errors.append(f"{path}: no explicit package version (a workspace version no longer exists)")
+              return version
+
+
+          manifests = {}
+          for path in sorted(root.glob("crates/**/Cargo.toml")):
+              manifests[path.parent.resolve()] = (path, load(path))
+
+          versions = {}
+          for directory, (path, manifest) in manifests.items():
+              if "package" in manifest:
+                  versions[directory] = own_version(manifest, path)
+
+          # The product.
+          product = {}
+          for directory, (path, manifest) in manifests.items():
+              name = manifest.get("package", {}).get("name")
+              if name in ("energyml-cli", "energyml-python", "energyml"):
+                  product[name] = versions.get(directory)
+          missing = {"energyml-cli", "energyml-python", "energyml"} - set(product)
+          if missing:
+              errors.append(f"product crates not found: {sorted(missing)}")
+          elif len(set(product.values())) != 1:
+              errors.append(f"the product crates differ in version: {product}")
+
+
+          def parse(version):
+              core, _, pre = version.partition("-")
+              return tuple(int(n) for n in core.split(".")), pre
+
+
+          def requirement_ok(requirement, actual):
+              # Cargo's meaning, not equality: a crate published at 0.4.1 still satisfies
+              # a dependent's "0.4.0", which then need not be republished. A requirement
+              # is "X.Y.Z" or "^X.Y.Z" (caret) or "=X.Y.Z" (exact). A pre-release is matched
+              # only by a requirement naming it, as Cargo does.
+              exact = requirement.startswith("=")
+              wanted, wanted_pre = parse(requirement.lstrip("=^ "))
+              have, have_pre = parse(actual)
+              if exact or wanted_pre or have_pre:
+                  return (wanted, wanted_pre) == (have, have_pre)
+              # Caret: same left-most non-zero part, and not older.
+              lead = next((i for i, n in enumerate(wanted) if n != 0), len(wanted) - 1)
+              return have[: lead + 1] == wanted[: lead + 1] and have >= wanted
+
+
+          def check_table(origin, table):
+              for dep, spec in table.items():
+                  if not isinstance(spec, dict) or "path" not in spec:
+                      continue
+                  requirement = spec.get("version")
+                  if requirement is None:
+                      continue  # an unpublished path dependency (tests, roundtrip) carries none
+                  target = (origin.parent / spec["path"]).resolve()
+                  actual = versions.get(target)
+                  if actual is None:
+                      errors.append(f"{origin}: {dep}: path {spec['path']} is not a crate of this repository")
+                  elif not requirement_ok(requirement, actual):
+                      errors.append(f"{origin}: {dep}: requires {requirement}, which the crate at {actual} does not satisfy")
+
+
+          def dependency_tables(manifest):
+              for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                  if key in manifest:
+                      yield manifest[key]
+              for target in manifest.get("target", {}).values():
+                  for key in ("dependencies", "dev-dependencies", "build-dependencies"):
+                      if key in target:
+                          yield target[key]
+
+
+          for directory, (path, manifest) in manifests.items():
+              for table in dependency_tables(manifest):
+                  check_table(path, table)
+
+          # Dependencies shared through the workspace table, resolved from the root.
+          root_manifest = load("Cargo.toml")
+          check_table(pathlib.Path("Cargo.toml").resolve(), root_manifest.get("workspace", {}).get("dependencies", {}))
+
+          if errors:
+              for e in errors:
+                  print(f"::error::{e}")
+              sys.exit(1)
+          print("product:", product)
+          print(f"{len(versions)} crates, internal requirements current")
+          EOF
+
   # Lints, warnings denied.
   clippy:
     needs: changes

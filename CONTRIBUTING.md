@@ -52,13 +52,50 @@ convention release-plz reads to choose the next version and write the CHANGELOG:
 BREAKING CHANGE: <what a caller must change>   (only for a breaking change)
 ```
 
-- **type**: `feat` (a new capability, a minor version), `fix` (a bug fix, a patch version),
-  `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `revert`.
+- **type**: `feat` (a new capability), `fix` (a bug fix), `perf`, `refactor`, `docs`, `test`,
+  `build`, `ci`, `chore`, `revert`.
 - **scope**: the crate without its `energyml-` prefix (`storage`, `build`, `cli`, `schemas`), or
   a broader word when several crates move together (`deps`, `ci`).
 - **breaking change**: a `!` after the scope (`feat(storage)!: ...`) and a `BREAKING CHANGE:` line
-  in the body. Before 1.0, a breaking change raises the minor version; `cargo-semver-checks` also
-  runs in CI and flags an API break the message did not announce.
+  in the body. `cargo-semver-checks` also runs in CI and flags an API break the message did not
+  announce.
+
+Every crate has its own version, and it moves only when the crate changes (see
+[Releasing](docs/releasing.md)). The commits that touched a crate choose its next version: before
+1.0 a breaking change raises the minor and a `feat` or a `fix` raises the patch; from 1.0 a breaking
+change raises the major, a `feat` the minor and a `fix` the patch.
+
+## Stable crates
+
+`energyml-core`, `energyml-derive`, `energyml-log`, the generated crates (`crates/generated/`),
+`energyml-storage` and `energyml-schemas` are the layer other projects compile against, and two
+incompatible versions of `energyml-core` in one dependency graph give two sets of distinct types
+and trait errors that point at nothing. A change to one of them is held to a stricter rule.
+
+**What counts as a breaking change** goes beyond what `cargo-semver-checks` reports. In these crates
+it is also:
+
+- a change to the **serialised form**: the XML or JSON that is read or written, a renamed or
+  removed field, a different element order or default, whether or not the Rust types changed;
+- a **feature** removed or renamed, or a change to the default features;
+- a rise of the **MSRV** (`rust-version`);
+- a change to the **code that `energyml-derive` emits**, since it is compiled into every crate
+  that uses it;
+- a variant added to a public enumeration that is not `#[non_exhaustive]`, and a public
+  dependency whose type is exposed moving to a new major (`zip`, `hdf5`, `pyo3`).
+
+**A minor version** of `energyml-core` or `energyml-derive` is taken only on an explicit decision,
+written in the pull request and reviewed by a second maintainer: it republishes about thirty
+crates (see [what a breaking change republishes](docs/releasing.md#what-a-breaking-change-republishes))
+and forces every downstream project to move at once. Prefer deprecating for one release, keeping
+the old name working, before removing it. A pull request that breaks lists in its description
+the crates it forces to be republished (`bash scripts/prerelease.sh --dry-run` prints them) and
+the crates that re-export what it changed.
+
+**A break is marked in the `CHANGELOG.md`** of the crate: release-plz writes the entry of a
+breaking commit (`feat!`, or a `BREAKING CHANGE:` footer) with `[**breaking**]`. Write that
+commit's summary and footer as the instruction to a caller: what to rename, replace or stop
+doing.
 
 ## Pull requests
 

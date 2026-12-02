@@ -1,7 +1,7 @@
 [package]
 name = "energyml-build"
 description = "Create EnergyML objects from geometry, foreign files or other objects - one trait, a plan, then the write."
-version.workspace = true
+version = "0.4.0"
 edition.workspace = true
 rust-version.workspace = true
 license = "Apache-2.0"
@@ -75,7 +75,7 @@ hdf5 = ["energyml-storage/hdf5"]
 [dev-dependencies]
 # `tests/along_well_view.rs` makes its drawing with the writer of SVG, as the
 # section does; already in the tree through `energyml-section`.
-energyml-sheet = { path = "../energyml-sheet", version = "0.4.0" }
+energyml-sheet = { path = "../energyml-sheet" }
 energyml-schemas = { path = "../energyml-schemas", features = ["all"] }
 # `tests/export_media.rs` opens the saved package as the archive it is, not
 # through the store that wrote it - the version `energyml-storage` writes with.

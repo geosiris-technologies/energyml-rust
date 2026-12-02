@@ -36,7 +36,7 @@ version brings the EML version it is built on (`resqml22` brings `eml23`,
 itself, so a dependency says what it reads:
 
 ```toml
-energyml = { version = "0.1", features = ["resqml22"] }   # or ["all"]
+energyml = { version = "0.4", features = ["resqml22"] }   # or ["all"]
 ```
 
 `energyml-schemas` itself defaults to `all` (for the tools that want

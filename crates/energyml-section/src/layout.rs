@@ -52,9 +52,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     AxisMode, Catalogue, CutSource, EnvelopeItem, FORMAT, FillChoice, Inputs, Interval, Item, LabelMode,
-    Mark, NEUTRAL_COLOUR, Outcome, Paint, Plan, Section, SectionKey, Side, Target, TraceItem, TraceRole,
-    UnstratifiedStyle, View, WellColouring, WellItem, Window,
+    LimitAt, Mark, NEUTRAL_COLOUR, Outcome, Paint, Plan, RampLegend, Section, SectionKey, Side, Target,
+    TraceItem, TraceRole, UnstratifiedStyle, View, WellColouring, WellItem, WellLimit, Window,
 };
+use energyml_domain::stats::scale::Scale;
 use fill::Span;
 
 // ---------------------------------------------------------------------------
@@ -211,6 +212,26 @@ pub struct LaidObject {
     pub shapes: Vec<Shape>,
     /// For a well: one group per interval, with its unit.
     pub intervals: Vec<LaidInterval>,
+    /// For a well: the lines across it at the limits the view gives ([`View::limits`]), drawn over
+    /// its intervals - and over the pieces of a paint the scene lays along it.
+    pub limits: Vec<LaidLimit>,
+}
+
+/// One limit across a well, drawn: a short line across the path at the limit, in the colour and
+/// the width of [`View::limit_style`] (the strata ticks are a case of it).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaidLimit {
+    /// The two ends of the line, pixels: perpendicular to the path where it crosses, as wide as the
+    /// well and a little more.
+    pub ends: [[f64; 2]; 2],
+    /// The measured depth, when the well has MDs to read it on.
+    pub md: Option<f64>,
+    /// Its rank among the limits of its class, from 1.
+    pub rank: usize,
+    /// What lies above it.
+    pub above: Option<String>,
+    /// What lies below it.
+    pub below: Option<String>,
 }
 
 /// One stratigraphic interval of a well, drawn.
@@ -913,10 +934,15 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
         warnings.push(strata_refusal(&wells, view));
     }
     let unstratified = effective_style(view, &mut warnings);
-    if unstratified == UnstratifiedStyle::Hidden && view.well_colouring == WellColouring::Strata {
+    if let Some(why) = view.limit_style.refusal() {
+        warnings.push(format!(
+            "limit style not drawn: {why}; the black line of one pixel is drawn"
+        ));
+    }
+    if unstratified == UnstratifiedStyle::Hidden {
         let lost = wells
             .iter()
-            .filter(|w| !painted(view, w) && has_unstratified(w))
+            .filter(|w| strata_for(view, w) && has_unstratified(w))
             .count();
         if lost > 0 {
             warnings.push(format!(
@@ -930,11 +956,33 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
         && !strata.is_empty()
         && unstratified != UnstratifiedStyle::Hidden
         && !unstratified.is_default()
-        && wells.iter().any(|w| !painted(view, w) && has_unstratified(w)))
+        && wells.iter().any(|w| strata_for(view, w) && has_unstratified(w)))
     .then(|| unstratified.clone());
     // The markers: decided in the drawing's units, before the frame, because the
     // legend takes its room on the right.
     let marked = marking::resolve(view, &wells, &traces, &mut warnings);
+    // The ramp legend: its scale is decided before the frame, since it takes its room on the right.
+    let ramp = view.ramp_legend.as_ref().and_then(|legend| {
+        if legend.colours.is_empty() {
+            warnings.push("ramp legend not drawn: it holds no colour".to_string());
+            return None;
+        }
+        match crate::ramp::scale_of(legend) {
+            Ok(scale) => Some((legend, scale)),
+            Err(why) => {
+                warnings.push(format!("ramp legend not drawn: {why}"));
+                None
+            }
+        }
+    });
+    // The legend of categories: its rows are the entries the caller gave, none of them invented here.
+    let category = view.category_legend.as_ref().and_then(|legend| {
+        if legend.entries.is_empty() {
+            warnings.push("category legend not drawn: it holds no category".to_string());
+            return None;
+        }
+        Some(legend)
+    });
     let strata_w = strata_width(&strata, no_strata.is_some(), view);
     let left_shift = if strata_w > 0.0 {
         strata_w + STRATA_GAP_PX
@@ -987,7 +1035,9 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
     }
     let legend_w = legend_width(&entries);
     let markers_w = marked.width();
-    let right_w = legend_w.max(markers_w);
+    let ramp_w = if ramp.is_some() { RAMP_LEGEND_PX } else { 0.0 };
+    let category_w = category.map_or(0.0, category_legend_width);
+    let right_w = legend_w.max(markers_w).max(ramp_w).max(category_w);
     // The band above the plot is the wells' labels': room for
     // [`HEAD_BAND_LEVELS`] levels of them, so a crowded line of heads climbs
     // rather than spilling into the drawing.
@@ -1059,6 +1109,7 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
                 at: None,
                 shapes: polygons,
                 intervals: Vec::new(),
+                limits: Vec::new(),
             });
         }
         let lines: Vec<Shape> = top
@@ -1080,6 +1131,7 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
             at: None,
             shapes: lines,
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     layers.push(Layer {
@@ -1126,6 +1178,7 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
                 at: None,
                 shapes,
                 intervals: Vec::new(),
+                limits: Vec::new(),
             });
         }
     }
@@ -1234,6 +1287,7 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
             at: None,
             shapes,
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     // marks
@@ -1345,6 +1399,7 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
             at: None,
             shapes: mark_shapes,
             intervals: Vec::new(),
+            limits: Vec::new(),
         }]
     };
     // The marks' texts are where they are: the names placed after them keep clear.
@@ -1379,7 +1434,14 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
 
     // wells
     let mut well_objects = Vec::new();
-    for w in &wells {
+    // The wells a paint is laid along are drawn **after** the others: the frames of one wellbore lie at one place, and
+    // a well drawn in its own colour must not hide the one that carries the paint (no well is dropped, and each keeps
+    // its order among its kind).
+    for w in wells
+        .iter()
+        .filter(|w| !painted(view, w))
+        .chain(wells.iter().filter(|w| painted(view, w)))
+    {
         well_objects.push(laid_well(w, view, &unstratified, &map, &unit, &mut warnings));
     }
     // What the wells drew, read back for the strata legend: the units and the
@@ -1427,19 +1489,53 @@ fn section(catalogue: &Catalogue, view: &View, key: SectionKey) -> Layout {
     // The legend of markers goes on the right, **under** the legend of codes: that
     // margin is already reserved for a legend, the strata legend owns the left, and
     // the drawing's own frame stays clear.
-    let codes_bottom = legend_box.as_ref().and_then(marking::bottom_of);
+    let mut stacked_bottom = legend_box.as_ref().and_then(marking::bottom_of);
     layers.push(Layer {
         name: "legend",
         clipped: false,
         objects: legend_box.into_iter().collect(),
     });
     if !marked.is_empty() {
-        let top = codes_bottom.map_or(frame.y, |b| b + 8.0);
+        let top = stacked_bottom.map_or(frame.y, |b| b + 8.0);
         let objects = marked.legend(frame.x + frame.w + 12.0, markers_w, top, frame.y + frame.h);
+        stacked_bottom = objects.first().and_then(marking::bottom_of).or(stacked_bottom);
         layers.push(Layer {
             name: MARKERS_LAYER,
             clipped: false,
             objects,
+        });
+    }
+    // The ramp legend goes under them, on the same margin: one per section.
+    if let Some((legend, scale)) = &ramp {
+        let top = stacked_bottom.map_or(frame.y, |b| b + 8.0);
+        let objects = ramp_legend(
+            legend,
+            scale,
+            frame.x + frame.w + 12.0,
+            ramp_w,
+            top,
+            frame.y + frame.h,
+        );
+        stacked_bottom = objects.first().and_then(marking::bottom_of).or(stacked_bottom);
+        layers.push(Layer {
+            name: RAMP_LAYER,
+            clipped: false,
+            objects,
+        });
+    }
+    // The legend of categories, under the others on the same margin.
+    if let Some(legend) = category {
+        let top = stacked_bottom.map_or(frame.y, |b| b + 8.0);
+        layers.push(Layer {
+            name: CATEGORY_LAYER,
+            clipped: false,
+            objects: category_legend(
+                legend,
+                frame.x + frame.w + 12.0,
+                category_w,
+                top,
+                frame.y + frame.h,
+            ),
         });
     }
     if folded > 0 {
@@ -1576,6 +1672,7 @@ fn erosion_marks(
             at: None,
             shapes,
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     out
@@ -1795,10 +1892,10 @@ fn well_colour(w: &WellItem, view: &View) -> String {
 
 /// Where each point of a surface's cut comes from (`SurfaceCut::sources`),
 /// parallel to its spans - what lets `paint::surfaces::trace_pieces` lay a
-/// per-node colour along it. **The catalogue's `TraceItem` does not carry it
-/// yet** (only `SurfaceCut` does, and `assemble` does not copy it): until the
-/// contract gives the item a `sources` field this answers `None`, and every
-/// surface is drawn in its flat colour. The one line to change is here.
+/// per-node colour along it. The catalogue's `TraceItem` carries it (`sources`,
+/// copied from the cut by `assemble`); an item with none - a catalogue made before
+/// the field, or a surface whose cut says nothing of where its points come from -
+/// answers `None`, and the surface is drawn in its flat colour.
 fn cut_sources(item: &TraceItem) -> Option<&[Vec<CutSource>]> {
     (!item.sources.is_empty()).then_some(item.sources.as_slice())
 }
@@ -1827,9 +1924,11 @@ fn source_of_span<'a>(
 fn paint_of<'a>(view: &'a View, w: &WellItem) -> Option<(&'a Paint, String)> {
     // **Only under scene colouring**, which is what it means: "the colour the
     // scene gives them". Under strata colouring the strata are what was asked,
-    // and a well the scene happens to paint kept neither its units nor its ticks
+    // and a well the scene happens to paint kept neither its units nor its strata ticks
     // (the black ticks at the stratigraphic changes would vanish and the colour would
-    // look uniform along the boreholes).
+    // look uniform along the boreholes). A painted well has no strata to tick, but the
+    // limits the view gives it ([`View::limits`]) are drawn over its paint all the same:
+    // they are what the paint does not say.
     if view.well_colouring != WellColouring::Scene {
         return None;
     }
@@ -1885,6 +1984,7 @@ fn laid_well(
     let highlighted = view.highlight.contains(&key);
     let width = width_of(view, &key, view.well_width_px.max(1.0));
     let path = map.points(&w.path);
+    let laid_limits = laid_limits(w, view, map, width, warnings);
     let mut shapes = Vec::new();
     if highlighted {
         shapes.push(Shape::Polyline {
@@ -1906,6 +2006,19 @@ fn laid_well(
         let path_px: Vec<[f64; 2]> = w.path.iter().map(|&p| map.px(p)).collect();
         match crate::paint::well_pieces(&path_px, paint, &view.joints) {
             Ok(pieces) => {
+                // **A stretch the paint has no value for is drawn as an unpainted well is**: its line, in the colour
+                // of the view's wells with no paint, under the pieces - a hole in the data must not look like a well that
+                // is not there. (A gap the paint leaves inside a run of colour - a joint - stays a gap: it is not a node
+                // without a value.)
+                let gaps = crate::paint::gaps(w.path.len(), paint, &view.joints).unwrap_or_default();
+                for &(first, last) in &gaps {
+                    shapes.push(Shape::Polyline {
+                        points: path_px[first..=last].to_vec(),
+                        stroke: colour.clone(),
+                        width,
+                        dash: false,
+                    });
+                }
                 shapes.push(Shape::Circle {
                     c: map.px(w.head),
                     r: (width / 2.0 + 1.5).max(2.5),
@@ -1914,7 +2027,7 @@ fn laid_well(
                 let md = w.md.as_ref().filter(|md| md.len() == w.path.len());
                 // The writer's interval has a butt cap: a gap between two
                 // pieces stays a gap (a polyline's round cap would close it).
-                let intervals = pieces
+                let mut intervals: Vec<LaidInterval> = pieces
                     .into_iter()
                     .map(|piece| {
                         let (from, to) = match (md, piece.points.first(), piece.points.last()) {
@@ -1936,6 +2049,31 @@ fn laid_well(
                         }
                     })
                     .collect();
+                // Where the view asks that the wells with no paint keep their strata, the stretches with no value do too.
+                if let (true, Some(md)) = (view.strata_for_unpainted, md) {
+                    for &(first, last) in &gaps {
+                        for iv in &w.intervals {
+                            let (low, high) = (iv.from.max(md[first]), iv.to.min(md[last]));
+                            if high <= low {
+                                continue;
+                            }
+                            let points = map.points(&sub_path(&w.path, md, low, high));
+                            if points.len() < 2 {
+                                continue;
+                            }
+                            intervals.push(LaidInterval {
+                                from: low,
+                                to: high,
+                                unit: iv.unit.clone(),
+                                unit_uri: iv.unit_uri.clone(),
+                                colour: interval_colour(iv, &w.object.store, &colour, view, true),
+                                width,
+                                points,
+                                tick: None,
+                            });
+                        }
+                    }
+                }
                 return LaidObject {
                     attr: Attr::Key(key),
                     kind: "well".into(),
@@ -1944,6 +2082,7 @@ fn laid_well(
                     at: Some(w.head),
                     shapes,
                     intervals,
+                    limits: laid_limits,
                 };
             }
             Err(why) => warnings.push(paint_refusal(w, &why)),
@@ -1954,7 +2093,7 @@ fn laid_well(
     // neutral grey) and shows wherever no interval is drawn over it - the dark
     // portions of a well with no strata information. Not a "no information"
     // style, only what lies under the intervals. Off: only the intervals draw.
-    if view.well_colouring != WellColouring::Strata || unstratified.is_default() {
+    if !strata_for(view, w) || unstratified.is_default() {
         // The line under the intervals - what a drawing always was, byte for byte.
         shapes.push(Shape::Polyline {
             points: path,
@@ -1981,8 +2120,8 @@ fn laid_well(
                 continue;
             }
             // Without a colour of its own, the interval takes the well's.
-            let drawn = interval_colour(iv, &w.object.store, &colour, view);
-            let tick = if view.strata_ticks && view.well_colouring == WellColouring::Strata {
+            let drawn = interval_colour(iv, &w.object.store, &colour, view, strata_for(view, w));
+            let tick = if view.strata_ticks && strata_for(view, w) {
                 let adjacent = last_to.is_some_and(|before| (before - iv.from).abs() < 1e-9);
                 if adjacent {
                     tick_across(&points, width)
@@ -2014,6 +2153,7 @@ fn laid_well(
         at: Some(w.head),
         shapes,
         intervals,
+        limits: laid_limits,
     }
 }
 
@@ -2118,7 +2258,14 @@ const TICK_OVERHANG_PX: f64 = 2.0;
 /// little more. `None` when the piece has no direction.
 fn tick_across(points: &[[f64; 2]], width: f64) -> Option<[[f64; 2]; 2]> {
     let (a, b) = (points.first()?, points.get(1)?);
-    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    tick_through(*a, b[0] - a[0], b[1] - a[1], width)
+}
+
+/// The line across a path at `centre`, where the path goes `(dx, dy)`: perpendicular to it, centred
+/// on it, as wide as the well and a little more. **The one geometry of a line across a well**: the
+/// tick of a boundary between two strata ([`tick_across`]) and the line at a limit
+/// ([`laid_limits`]) are drawn by it. `None` when there is no direction.
+fn tick_through(centre: [f64; 2], dx: f64, dy: f64, width: f64) -> Option<[[f64; 2]; 2]> {
     let length = dx.hypot(dy);
     // A `NaN` length is no direction either: `is_finite` says so, `> 0.0` the rest.
     if !length.is_finite() || length <= 0.0 {
@@ -2126,7 +2273,97 @@ fn tick_across(points: &[[f64; 2]], width: f64) -> Option<[[f64; 2]; 2]> {
     }
     let half = width / 2.0 + TICK_OVERHANG_PX;
     let (nx, ny) = (-dy / length * half, dx / length * half);
-    Some([[a[0] - nx, a[1] - ny], [a[0] + nx, a[1] + ny]])
+    Some([[centre[0] - nx, centre[1] - ny], [centre[0] + nx, centre[1] + ny]])
+}
+
+/// The limits the view gives a well: its own key's first, then those of the objects folded into
+/// its line, as [`paint_of`] does.
+fn limits_of<'a>(view: &'a View, w: &WellItem) -> Option<&'a [WellLimit]> {
+    std::iter::once(w.object.key())
+        .chain(w.merged.iter().map(|o| o.key()))
+        .find_map(|key| {
+            view.limits
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, limits)| limits.as_slice())
+        })
+}
+
+/// Where a limit crosses the well's path, in pixels: the point, the direction the path goes there,
+/// and the MD when the well has them. `None` when the limit is not on the path - an MD outside the
+/// well's, a node it does not have, a path that is not a line there.
+fn along_path(
+    path_px: &[[f64; 2]],
+    md: Option<&[f64]>,
+    at: LimitAt,
+) -> Option<([f64; 2], f64, f64, Option<f64>)> {
+    let (segment, t) = match at {
+        LimitAt::Node { node, t } => {
+            if !t.is_finite() || !(0.0..=1.0).contains(&t) || node + 1 >= path_px.len() {
+                return None;
+            }
+            (node, t)
+        }
+        LimitAt::Md(value) => {
+            let md = md.filter(|md| md.len() == path_px.len() && md.len() > 1)?;
+            if !value.is_finite() {
+                return None;
+            }
+            let segment = (0..md.len() - 1).find(|&i| md[i] <= value && value <= md[i + 1])?;
+            let span = md[segment + 1] - md[segment];
+            let t = if span > 0.0 {
+                (value - md[segment]) / span
+            } else {
+                0.0
+            };
+            (segment, t)
+        }
+    };
+    let (a, b) = (path_px[segment], path_px[segment + 1]);
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let measured = md
+        .filter(|md| md.len() == path_px.len())
+        .map(|md| md[segment] + (md[segment + 1] - md[segment]) * t);
+    Some(([a[0] + dx * t, a[1] + dy * t], dx, dy, measured))
+}
+
+/// The lines across a well at the limits the view gives it, laid on its path - one pixel per node, none
+/// merged, so a limit is read where the path really goes. A limit that is not on the path is not drawn
+/// and is counted in a note.
+fn laid_limits(
+    w: &WellItem,
+    view: &View,
+    map: &Map,
+    width: f64,
+    warnings: &mut Vec<String>,
+) -> Vec<LaidLimit> {
+    let Some(given) = limits_of(view, w) else {
+        return Vec::new();
+    };
+    let path_px: Vec<[f64; 2]> = w.path.iter().map(|&p| map.px(p)).collect();
+    let mut laid = Vec::new();
+    let mut lost = 0usize;
+    for limit in given {
+        let ends = along_path(&path_px, w.md.as_deref(), limit.at)
+            .and_then(|(centre, dx, dy, md)| tick_through(centre, dx, dy, width).map(|ends| (ends, md)));
+        match ends {
+            Some((ends, md)) => laid.push(LaidLimit {
+                ends,
+                md,
+                rank: limit.rank,
+                above: limit.above.clone(),
+                below: limit.below.clone(),
+            }),
+            None => lost += 1,
+        }
+    }
+    if lost > 0 {
+        warnings.push(format!(
+            "{lost} limit(s) of {} are not on its path and were not drawn",
+            well_name(&w.object)
+        ));
+    }
+    laid
 }
 
 /// The colour a unit is given **now** - [`View::unit_colours`], by the key of the
@@ -2147,10 +2384,11 @@ fn own_colour(iv: &Interval, store: &str, view: &View) -> Option<String> {
 /// The colour an interval is drawn in: its own under strata colouring, the
 /// well's when the file gives it none or the wells are coloured another way.
 /// **The one place** it is decided - the strata legend asks the same.
-fn interval_colour(iv: &Interval, store: &str, well_colour: &str, view: &View) -> String {
-    match view.well_colouring {
-        WellColouring::Strata => own_colour(iv, store, view).unwrap_or_else(|| well_colour.to_string()),
-        _ => well_colour.to_string(),
+fn interval_colour(iv: &Interval, store: &str, well_colour: &str, view: &View, strata: bool) -> String {
+    if strata {
+        own_colour(iv, store, view).unwrap_or_else(|| well_colour.to_string())
+    } else {
+        well_colour.to_string()
     }
 }
 
@@ -2382,6 +2620,7 @@ fn plan(catalogue: &Catalogue, view: &View) -> Layout {
                     dash: true,
                 }],
                 intervals: Vec::new(),
+                limits: Vec::new(),
             });
         }
     }
@@ -2406,6 +2645,7 @@ fn plan(catalogue: &Catalogue, view: &View) -> Layout {
                     at: None,
                     shapes,
                     intervals: Vec::new(),
+                    limits: Vec::new(),
                 });
             }
         }
@@ -2422,6 +2662,7 @@ fn plan(catalogue: &Catalogue, view: &View) -> Layout {
                 dash: false,
             }],
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     lines.extend(directions);
@@ -2466,6 +2707,7 @@ fn plan(catalogue: &Catalogue, view: &View) -> Layout {
             at: Some(w.head),
             shapes,
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     layers.push(Layer {
@@ -2791,6 +3033,7 @@ fn head_labels(
             at: None,
             shapes,
             intervals: Vec::new(),
+            limits: Vec::new(),
         });
     }
     (out, folded)
@@ -2958,6 +3201,17 @@ fn strata_titles(entries: &[StrataEntry], view: &View) -> Vec<String> {
         .collect()
 }
 
+/// Whether this well is coloured by its strata: every well under strata colouring, and under scene colouring the wells
+/// the scene paints nothing along when the view asks that they keep theirs ([`View::strata_for_unpainted`]).
+/// **The one place** it is decided: the intervals, the ticks, the unstratified portions and the strata legend ask it.
+fn strata_for(view: &View, w: &WellItem) -> bool {
+    match view.well_colouring {
+        WellColouring::Strata => true,
+        WellColouring::Scene => view.strata_for_unpainted && !painted(view, w),
+        WellColouring::Side => false,
+    }
+}
+
 fn painted(view: &View, w: &WellItem) -> bool {
     paint_of(view, w).is_some_and(|(paint, _)| crate::paint::check(w.path.len(), paint, &view.joints).is_ok())
 }
@@ -2970,13 +3224,13 @@ fn painted(view: &View, w: &WellItem) -> bool {
 /// comes before the one under it in any well; where they disagree, or where no
 /// well relates two units, the first met (wells left to right) comes first.
 fn strata_units(wells: &[&WellItem], view: &View) -> Vec<StrataEntry> {
-    if view.well_colouring != WellColouring::Strata {
+    if !wells.iter().any(|w| strata_for(view, w)) {
         return Vec::new();
     }
     let mut nodes: Vec<StrataEntry> = Vec::new();
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for w in wells {
-        if painted(view, w) || w.md.as_ref().is_none_or(|md| md.len() != w.path.len()) {
+        if !strata_for(view, w) || w.md.as_ref().is_none_or(|md| md.len() != w.path.len()) {
             continue;
         }
         let mut intervals: Vec<&Interval> = w
@@ -2987,7 +3241,7 @@ fn strata_units(wells: &[&WellItem], view: &View) -> Vec<StrataEntry> {
         intervals.sort_by(|a, b| a.from.total_cmp(&b.from));
         let mut previous: Option<usize> = None;
         for iv in intervals {
-            let colour = interval_colour(iv, &w.object.store, "", view);
+            let colour = interval_colour(iv, &w.object.store, "", view, true);
             let at = match nodes
                 .iter()
                 .position(|n| n.same_line(&iv.unit, &colour, iv.unit_uri.as_deref()))
@@ -3046,7 +3300,9 @@ fn has_unstratified(w: &WellItem) -> bool {
 
 /// Why the strata legend asked for is not drawn - one note, naming the cause.
 fn strata_refusal(wells: &[&WellItem], view: &View) -> String {
-    if view.well_colouring != WellColouring::Strata {
+    if view.well_colouring != WellColouring::Strata
+        && !(view.well_colouring == WellColouring::Scene && view.strata_for_unpainted)
+    {
         return "strata legend not drawn: the wells are not coloured by strata".to_string();
     }
     if wells.is_empty() {
@@ -3115,6 +3371,7 @@ fn strata_legend(
         at: None,
         shapes,
         intervals: Vec::new(),
+        limits: Vec::new(),
     };
     if shown < entries.len() {
         frame.push(more_line(
@@ -3197,6 +3454,186 @@ fn strata_legend(
         out.push(decor("strata-none", String::new(), shapes));
     }
     out
+}
+
+/// The layer the legend of categories is written in (`svg.rs` gives it a group of its own).
+pub(crate) const CATEGORY_LAYER: &str = "category-legend";
+
+/// The width the legend of categories asks of the right margin, pixels: its widest line.
+fn category_legend_width(legend: &crate::model::CategoryLegend) -> f64 {
+    let widest = legend
+        .entries
+        .iter()
+        .map(|e| labels::width_px(&e.label, SMALL_PX) + 28.0)
+        .chain(std::iter::once(labels::width_px(&legend.title, FONT_PX) + 16.0))
+        .fold(0.0, f64::max);
+    (widest + 10.0).clamp(LEGEND_MIN_PX, LEGEND_MAX_PX)
+}
+
+/// The legend of categories, in a box at `x` from `top` down to at most `bottom`: the property's name,
+/// then a swatch and a label per category - **one object per category**, as the strata legend does. What
+/// does not fit is said on its last line. Nothing for no category: never an empty box.
+fn category_legend(
+    legend: &crate::model::CategoryLegend,
+    x: f64,
+    width: f64,
+    top: f64,
+    bottom: f64,
+) -> Vec<LaidObject> {
+    if legend.entries.is_empty() {
+        return Vec::new();
+    }
+    let LegendBox { shown, mut frame } = legend_box(
+        x,
+        width,
+        top,
+        bottom,
+        &labels::fit(&legend.title, FONT_PX, width - 12.0),
+        legend.entries.len(),
+        0,
+    );
+    if shown < legend.entries.len() {
+        frame.push(more_line(
+            x,
+            top,
+            shown,
+            format!("+ {} more categories", legend.entries.len() - shown),
+        ));
+    }
+    let decor = |name: &str, title: String, shapes: Vec<Shape>| LaidObject {
+        attr: Attr::Decor(name.into()),
+        kind: name.into(),
+        title,
+        highlighted: false,
+        at: None,
+        shapes,
+        intervals: Vec::new(),
+        limits: Vec::new(),
+    };
+    let mut out = vec![decor("category-box", String::new(), frame)];
+    for (i, e) in legend.entries.iter().take(shown).enumerate() {
+        let y = top + LINE_PX * (i as f64 + 2.0);
+        out.push(decor(
+            "category-entry",
+            e.label.clone(),
+            vec![
+                Shape::Polygon {
+                    points: vec![
+                        [x + 8.0, y - 9.0],
+                        [x + 22.0, y - 9.0],
+                        [x + 22.0, y - 1.0],
+                        [x + 8.0, y - 1.0],
+                    ],
+                    fill: e.colour.clone(),
+                    opacity: 1.0,
+                    stroke: Some("#666666".into()),
+                    dash: false,
+                },
+                Shape::Text {
+                    at: [x + 28.0, y],
+                    text: labels::fit(&e.label, SMALL_PX, (width - 28.0 - 6.0).max(20.0)),
+                    anchor: Anchor::Start,
+                    size: SMALL_PX,
+                    fill: INK.into(),
+                },
+            ],
+        ));
+    }
+    out
+}
+
+/// The layer the ramp legend is written in (`svg.rs` gives it a group of its own).
+pub(crate) const RAMP_LAYER: &str = "ramp-legend";
+/// The room the ramp legend asks of the right margin, pixels.
+const RAMP_LEGEND_PX: f64 = 96.0;
+/// The longest a ramp is drawn, pixels.
+const RAMP_MAX_PX: f64 = 200.0;
+
+/// The ramp legend, in a box at `x` from `top` down to at most `bottom`: the property's name, its unit,
+/// then the ramp - one swatch per step, as [`crate::ramp`] cut it - graduated on the scale. The steps
+/// that have no colour are left blank. One object, `ramp-legend`.
+fn ramp_legend(
+    legend: &RampLegend,
+    scale: &Scale,
+    x: f64,
+    width: f64,
+    top: f64,
+    bottom: f64,
+) -> Vec<LaidObject> {
+    let heading = LINE_PX * 2.0 + 4.0;
+    let ramp = (bottom - top - heading - 10.0).clamp(30.0, RAMP_MAX_PX);
+    let height = heading + ramp + 10.0;
+    let left = x + 8.0;
+    let mut shapes = vec![Shape::Polygon {
+        points: vec![
+            [x, top],
+            [x + width, top],
+            [x + width, top + height],
+            [x, top + height],
+        ],
+        fill: "#ffffff".into(),
+        opacity: 0.92,
+        stroke: Some("#999999".into()),
+        dash: false,
+    }];
+    let room = (width - 12.0).max(20.0);
+    shapes.push(Shape::Text {
+        at: [left, top + LINE_PX],
+        text: labels::fit(&legend.title, FONT_PX, room),
+        anchor: Anchor::Start,
+        size: FONT_PX,
+        fill: INK.into(),
+    });
+    if let Some(uom) = &legend.uom {
+        shapes.push(Shape::Text {
+            at: [left, top + LINE_PX * 2.0],
+            text: labels::fit(&format!("({uom})"), SMALL_PX, room),
+            anchor: Anchor::Start,
+            size: SMALL_PX,
+            fill: INK.into(),
+        });
+    }
+    let ramp_top = top + heading;
+    let steps = legend.colours.len();
+    for (step, colour) in legend.colours.iter().enumerate() {
+        let Some(colour) = colour else { continue };
+        // The first step is the lower bound, at the bottom.
+        let (y1, y0) = (
+            ramp_top + ramp - step as f64 * ramp / steps as f64,
+            ramp_top + ramp - (step as f64 + 1.0) * ramp / steps as f64,
+        );
+        shapes.push(Shape::Polygon {
+            points: vec![
+                [left, y0],
+                [left + 14.0, y0],
+                [left + 14.0, y1 + 0.5],
+                [left, y1 + 0.5],
+            ],
+            fill: colour.clone(),
+            opacity: 1.0,
+            stroke: None,
+            dash: false,
+        });
+    }
+    for (fraction, name) in crate::ramp::graduations(scale, ramp) {
+        shapes.push(Shape::Text {
+            at: [left + 18.0, ramp_top + ramp * (1.0 - fraction) + 3.0],
+            text: name,
+            anchor: Anchor::Start,
+            size: SMALL_PX,
+            fill: INK.into(),
+        });
+    }
+    vec![LaidObject {
+        attr: Attr::Decor("ramp-legend".into()),
+        kind: "ramp-legend".into(),
+        title: legend.title.clone(),
+        highlighted: false,
+        at: None,
+        shapes,
+        intervals: Vec::new(),
+        limits: Vec::new(),
+    }]
 }
 
 /// The frame of a legend box and how many rows of it fit.
@@ -3360,5 +3797,6 @@ fn legend(mut entries: Vec<LegendEntry>, x: f64, width: f64, top: f64, bottom: f
         at: None,
         shapes,
         intervals: Vec::new(),
+        limits: Vec::new(),
     })
 }
