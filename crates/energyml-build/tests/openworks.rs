@@ -53,27 +53,29 @@ fn the_header_says_what_each_field_is() {
     assert_eq!(read.header.delimiter, Some(','));
     assert_eq!(read.header.source_system.as_deref(), Some("ED50_UTM31N_P23031"));
     assert_eq!(read.header.measurement_system.as_deref(), Some("Metric Standard"));
-    assert_eq!(read.table.headers, ["line", "trace", "x", "y", "z"]);
-    assert_eq!(read.value("surveyName"), Some("SURVEY_A"));
-    assert_eq!(read.value("horizonName"), Some("TOP+RESERVOIR+T"));
-    assert_eq!(read.value("dataDomain"), Some("TIME"));
-    assert_eq!(read.value("surveyType"), Some("3D Survey"));
-    assert_eq!(read.table.rows.len(), 2);
-    assert_eq!(read.table.rows[1][2], "431951.9225000");
+    assert!(read.preamble.is_empty());
+    assert_eq!(read.records.len(), 1);
+    let record = &read.records[0];
+    assert_eq!(record.table.headers, ["line", "trace", "x", "y", "z"]);
+    assert_eq!(record.value("surveyName"), Some("SURVEY_A"));
+    assert_eq!(record.value("horizonName"), Some("TOP+RESERVOIR+T"));
+    assert_eq!(record.value("dataDomain"), Some("TIME"));
+    assert_eq!(record.value("surveyType"), Some("3D Survey"));
+    assert_eq!(record.table.rows.len(), 2);
+    assert_eq!(record.table.rows[1][2], "431951.9225000");
     // 26 comment lines, 3 single values: the first row is line 30.
-    assert_eq!(read.lines, [30, 31]);
+    assert_eq!(record.lines, [30, 31]);
+    assert_eq!(record.start, 27);
 }
 
 #[test]
 fn blanks_around_fields_and_line_ends_are_not_part_of_the_data() {
     let rows = "  100 , 20 ,431964.05, 6348566.03 ,2380.5 \r\n\r\n100,21,431951.9225,6348569.06,2379.9,\r\n";
     let read = read("horizon.dat", &export(rows)).unwrap();
-    assert_eq!(
-        read.table.rows[0],
-        ["100", "20", "431964.05", "6348566.03", "2380.5"]
-    );
+    let table = &read.records[0].table;
+    assert_eq!(table.rows[0], ["100", "20", "431964.05", "6348566.03", "2380.5"]);
     // One empty field after a trailing delimiter is accepted.
-    assert_eq!(read.table.rows[1].len(), 5);
+    assert_eq!(table.rows[1].len(), 5);
 }
 
 #[test]
@@ -134,5 +136,125 @@ fn blank_separated_rows_are_read_when_the_header_says_so() {
     let text = export("100 20 431964.05 6348566.03 2380.5\n").replace("whitespace:false", "whitespace:true");
     let read = read("horizon.dat", &text).unwrap();
     assert_eq!(read.header.delimiter, None);
-    assert_eq!(read.table.rows[0][4], "2380.5");
+    assert_eq!(read.records[0].table.rows[0][4], "2380.5");
+}
+
+// -- what the published exports hold --------------------------------------------
+
+#[test]
+fn an_empty_value_line_is_that_value_and_the_first_row_stays_a_row() {
+    // The domain line left empty: the value is empty, and the two rows are
+    // still two rows at their lines - not the first row read as the domain.
+    let text = export(ROWS).replace(
+        "TOP+RESERVOIR+T
+TIME
+",
+        "TOP+RESERVOIR+T
+
+",
+    );
+    let read = read("horizon.dat", &text).unwrap();
+    let record = &read.records[0];
+    assert_eq!(record.value("dataDomain"), Some(""));
+    assert_eq!(record.table.rows.len(), 2);
+    assert_eq!(record.lines, [30, 31]);
+}
+
+#[test]
+fn a_row_where_a_value_is_due_is_refused_naming_the_value() {
+    // The domain line missing altogether: the first row stands where it is due.
+    let text = export(ROWS).replace(
+        "TOP+RESERVOIR+T
+TIME
+",
+        "TOP+RESERVOIR+T
+",
+    );
+    let why = read("horizon.dat", &text).unwrap_err().why;
+    assert!(why.contains("line 29") && why.contains("`dataDomain`"), "{why}");
+}
+
+#[test]
+fn a_stray_line_before_the_comment_block_is_set_aside_and_returned() {
+    let text = format!(
+        "=
+{}",
+        export(ROWS)
+    );
+    assert!(recognises(&text));
+    let read = read("horizon.dat", &text).unwrap();
+    assert_eq!(read.preamble, [(1, "=".to_string())]);
+    let record = &read.records[0];
+    assert_eq!(record.value("surveyName"), Some("SURVEY_A"));
+    assert_eq!(record.lines, [31, 32]);
+}
+
+#[test]
+fn a_row_before_the_comment_block_is_refused_and_four_lines_are_no_preamble() {
+    let row = "100,20,431964.05,6348566.03,2380.5
+";
+    let why = read("horizon.dat", &format!("{row}{}", export(ROWS)))
+        .unwrap_err()
+        .why;
+    assert!(why.contains("line 1") && why.contains("shape of a row"), "{why}");
+
+    let four = format!(
+        "a
+b
+c
+d
+{}",
+        export(ROWS)
+    );
+    assert!(!recognises(&four));
+    let three = format!(
+        "a
+b
+c
+{}",
+        export(ROWS)
+    );
+    assert!(recognises(&three));
+}
+
+#[test]
+fn a_second_record_after_the_rows_is_read_as_its_own() {
+    let second = "SURVEY_A
+BASE+RESERVOIR+T
+TIME
+101,20,431976.05,6348562.53,2390.5
+";
+    let text = format!("{}{second}", export(ROWS));
+    let read = read("horizon.dat", &text).unwrap();
+    assert_eq!(read.records.len(), 2);
+    let (first, other) = (&read.records[0], &read.records[1]);
+    assert_eq!(first.value("horizonName"), Some("TOP+RESERVOIR+T"));
+    assert_eq!(first.table.rows.len(), 2);
+    assert_eq!(other.value("horizonName"), Some("BASE+RESERVOIR+T"));
+    assert_eq!(other.value("surveyType"), Some("3D Survey"));
+    assert_eq!(other.start, 32);
+    assert_eq!(other.lines, [35]);
+    assert_eq!(other.table.rows[0][4], "2390.5");
+}
+
+#[test]
+fn a_second_record_cut_short_is_refused_naming_where_it_starts() {
+    let cut = format!(
+        "{}SURVEY_A
+BASE+RESERVOIR+T
+",
+        export(ROWS)
+    );
+    let why = read("horizon.dat", &cut).unwrap_err().why;
+    assert!(why.contains("`dataDomain`") && why.contains("line 32"), "{why}");
+
+    let rowless = format!(
+        "{}SURVEY_A
+BASE+RESERVOIR+T
+TIME
+",
+        export(ROWS)
+    );
+    let why = read("horizon.dat", &rowless).unwrap_err().why;
+    assert!(why.contains("line 32") && why.contains("no row"), "{why}");
 }

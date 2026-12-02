@@ -796,3 +796,90 @@ fn the_identities_are_the_same_on_two_runs_of_the_same_input() {
     uuids.dedup();
     assert_eq!(uuids.len(), first.len());
 }
+
+// -- 10 -----------------------------------------------------------------------
+// What the published exports were seen to hold: the domain under another item
+// name, a stray line above the header, and several horizons in one file.
+
+#[test]
+fn a_horizon_attribute_of_time_states_the_domain() {
+    let text = lattice_export().replace("Item:dataDomain     ", "Item:horizonAttribute");
+    let plan = planned(&bag(&text), &choices());
+    assert_eq!(of_type(&plan, "resqml22.Grid2dRepresentation").len(), 2);
+    let interpretation = &only_role(&plan, "interpretation").json;
+    assert_eq!(interpretation["Domain"], json!("time"), "{interpretation}");
+}
+
+#[test]
+fn an_attribute_that_is_no_domain_is_refused_even_when_a_domain_is_given() {
+    let text = export(SYSTEM, "AMPLITUDE", &samples(INLINE_STEP))
+        .replace("Item:dataDomain     ", "Item:horizonAttribute");
+    let why = plan(&bag(&text), &choices().set("domain", "time")).expect_err("accepted");
+    assert!(
+        names(&why, "AMPLITUDE") && why.contains("horizonAttribute"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_stray_line_above_the_header_is_set_aside_and_said() {
+    let text = format!("=\n{}", lattice_export());
+    let plan = planned(&bag(&text), &choices());
+    assert!(says(&plan).contains(&"preamble-set-aside"), "{:?}", says(&plan));
+    assert_eq!(only_role(&plan, "representation").title, HORIZON);
+}
+
+/// The lattice export followed by a second horizon on the same survey: the
+/// same nodes, 100 ms deeper.
+fn two_horizons() -> String {
+    let deeper: String = samples(INLINE_STEP)
+        .iter()
+        .map(|r| {
+            format!(
+                "{:.7},{:.7},{:.7},{:.7},{:.7}\n",
+                r[0],
+                r[1],
+                r[2],
+                r[3],
+                r[4] + 100.0
+            )
+        })
+        .collect();
+    format!("{}SURVEY_A\nBASE+RESERVOIR+T\nTIME\n{deeper}", lattice_export())
+}
+
+#[test]
+fn a_file_of_two_horizons_asks_which_one_and_writes_the_one_named() {
+    let pieces = bag(&two_horizons());
+    let why = plan(&pieces, &choices()).expect_err("accepted");
+    assert!(
+        why.contains(HORIZON) && why.contains("BASE+RESERVOIR+T") && why.contains("record"),
+        "{why}"
+    );
+
+    let chosen = choices()
+        .set("record", "BASE+RESERVOIR+T")
+        .set("title", "BASE+RESERVOIR+T");
+    let plan = planned(&pieces, &chosen);
+    assert_eq!(only_role(&plan, "representation").title, "BASE+RESERVOIR+T");
+    assert!(says(&plan).contains(&"records-set-aside"), "{:?}", says(&plan));
+    // The second record's heights: corner (0, 0) is 2380.5 + 100 ms.
+    let store = written(&plan);
+    let uuid = only_role(&plan, "representation").uuid.clone();
+    let object = store.get_object(&uuid).expect("the horizon is in the package");
+    let source = Served {
+        store: &store,
+        plan: &plan,
+    };
+    let geometry = energyml_geometry::geometry::of(object.as_reflect(), &source).expect("the horizon reads");
+    assert_eq!(geometry.patches[0].points[0][2], 2480.5);
+}
+
+#[test]
+fn the_title_of_the_first_horizon_is_refused_on_the_second() {
+    // The title a form proposes is read from the head of the file: the first
+    // horizon. Kept while `record` picks the second, it would name the wrong one.
+    let chosen = choices().set("record", "BASE+RESERVOIR+T").set("title", HORIZON);
+    let why = plan(&bag(&two_horizons()), &chosen).expect_err("accepted");
+    assert!(why.contains("`title`") && why.contains(HORIZON), "{why}");
+}

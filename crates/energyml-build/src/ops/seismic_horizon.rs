@@ -33,7 +33,10 @@
 //! - **the unit of z**: `zUom`, else the template column's unit. A template that
 //!   says metres for a TIME export is the real case this refuses: it names both
 //!   sources and lets the caller say which is right;
-//! - **the domain**: `domain`, else the export's `dataDomain`;
+//! - **the domain**: `domain`, else the export's `dataDomain` - or its
+//!   `horizonAttribute` when it is `TIME` or `DEPTH`; any other attribute is a
+//!   value carried on the horizon, refused as geometry;
+//! - **which horizon** of an export holding several: `record`, by name;
 //! - **the datum** the times are counted from: a created frame says unknown;
 //! - **the projected system**: `sourceEpsg` or a `crs` of the package. The EPSG
 //!   code read from the export's source system name is only a *suggestion*.
@@ -55,7 +58,7 @@ use energyml_geometry::geometry::Topology;
 
 use crate::crs::{Axis, FrameKind, Local, Target, Vertical};
 use crate::declare::{Choice, Inputs, Params, Suggestions};
-use crate::openworks::{self, Export};
+use crate::openworks::{self, Header, Record};
 use crate::operation::{
     About, ActivityDraft, Category, Context, Dataset, Dropped, Need, NewObject, Note, Numbers, Operation,
     Output, Plan, Refusal, Slot,
@@ -105,10 +108,12 @@ pub struct SeismicHorizonParams {
     pub naming: NamingParams,
     /// the unit z is written in - `ms`, `s` for a time horizon, `m` for a depth one; left out, the template column's unit, and never assumed
     pub z_uom: Option<String>,
-    /// whether z is a travel time or a depth; left out, the export's `dataDomain`
+    /// whether z is a travel time or a depth; left out, the export's `dataDomain` (or its `horizonAttribute`, TIME or DEPTH)
     pub domain: Option<DomainChoice>,
     /// the title of the survey the horizon is picked on; left out, the export's `surveyName`
     pub survey_title: Option<String>,
+    /// with an export holding several horizons, the `horizonName` of the one to write; refused when the export holds one under another name
+    pub record: Option<String>,
     /// the worst distance allowed between a sample and the node the lattice puts it at, in the unit of the plane of the frame
     #[param(default = 0.001, optional, min = 0.0)]
     pub position_tolerance: f64,
@@ -224,8 +229,8 @@ impl Operation for SeismicHorizon {
             return;
         };
         let depth = read
-            .value("dataDomain")
-            .is_some_and(|word| word.trim().eq_ignore_ascii_case("depth"));
+            .stated_domain()
+            .is_some_and(|(_, word)| word.eq_ignore_ascii_case("depth"));
         let unit = unit_hint(bag).unwrap_or_else(|| "ms".to_string());
         let axis = if depth { Axis::Depth } else { Axis::Time(unit) };
         let known: Vec<Known> = bag.objects().map(|(_, known)| known.clone()).collect();
@@ -260,9 +265,15 @@ impl Operation for SeismicHorizon {
             None => None,
         };
         let mut says: Vec<Note> = Vec::new();
-        let read = read_rows(&inputs.file, text, template.as_ref(), &mut says)?;
+        let read = read_rows(
+            &inputs.file,
+            text,
+            template.as_ref(),
+            params.record.as_deref(),
+            &mut says,
+        )?;
         let export = match &read {
-            Read::Export(export) => Some(export),
+            Read::Export(export) => Some(export.as_ref()),
             Read::Table(_) => None,
         };
         if let Some(section) = export.and_then(|e| e.header.section.as_deref())
@@ -275,6 +286,9 @@ impl Operation for SeismicHorizon {
                     inputs.file.file
                 ),
             ));
+        }
+        if let Some(picked) = export {
+            borrowed_name(picked, &params)?;
         }
         let table = read.table();
 
@@ -573,16 +587,170 @@ impl Operation for SeismicHorizon {
 
 /// What the file was read as.
 enum Read {
-    /// An OpenWorks export, with its header and the line of each row.
-    Export(Export),
+    /// One record of an OpenWorks export, with the export's header.
+    Export(Box<Picked>),
     /// A table, read with the template's dialect.
     Table(Table),
+}
+
+/// The record of an export this run writes, with what the export says around it.
+struct Picked {
+    header: Header,
+    record: Record,
+    /// The `horizonName` and the `surveyName` of every other record of the
+    /// file, in file order.
+    others: Vec<(String, String)>,
+}
+
+/// The item an OpenWorks horizon export states its domain by, in the exports
+/// that name it `dataDomain`.
+const DATA_DOMAIN: &str = "dataDomain";
+/// The other spelling: the attribute the export's z is. `TIME` and `DEPTH` are a
+/// domain; any other attribute (an amplitude) is a value, not a geometry.
+const HORIZON_ATTRIBUTE: &str = "horizonAttribute";
+
+impl Picked {
+    fn value(&self, name: &str) -> Option<&str> {
+        self.record.value(name)
+    }
+
+    /// The item the domain is stated by, and its word, trimmed.
+    fn stated_domain(&self) -> Option<(&'static str, &str)> {
+        [DATA_DOMAIN, HORIZON_ATTRIBUTE].into_iter().find_map(|item| {
+            self.value(item)
+                .map(str::trim)
+                .filter(|word| !word.is_empty())
+                .map(|word| (item, word))
+        })
+    }
+}
+
+/// The name of a record, as written, for a listing.
+fn horizon_name(record: &Record) -> String {
+    record
+        .value("horizonName")
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// The record to write: the only one, or the one `record` names - and what
+/// the reading set aside, said.
+fn pick(
+    file: &str,
+    export: openworks::Export,
+    wanted: Option<&str>,
+    says: &mut Vec<Note>,
+) -> Result<Picked, Refusal> {
+    for (line, text) in &export.preamble {
+        says.push(Note {
+            key: "preamble-set-aside",
+            detail: format!(
+                "line {line} of `{file}` (`{text}`) stands before the comment block: it is no part of the export and was set aside"
+            ),
+        });
+    }
+    let listing = |records: &[Record]| -> String {
+        records
+            .iter()
+            .map(|r| {
+                format!(
+                    "`{}` (line {}, {} row(s))",
+                    horizon_name(r),
+                    r.start,
+                    r.table.rows.len()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let wanted = wanted.map(str::trim).filter(|w| !w.is_empty());
+    let mut records = export.records;
+    let chosen = match (records.len(), wanted) {
+        (1, None) => 0,
+        (_, None) => {
+            return Err(Refusal::on(
+                "record",
+                format!(
+                    "`{file}` holds {} horizons: {} - name the one to write with `record`",
+                    records.len(),
+                    listing(&records)
+                ),
+            ));
+        }
+        (_, Some(name)) => {
+            let found: Vec<usize> = (0..records.len())
+                .filter(|&at| horizon_name(&records[at]) == name)
+                .collect();
+            match found.as_slice() {
+                [] => {
+                    return Err(Refusal::on(
+                        "record",
+                        format!(
+                            "`{file}` holds no horizon named `{name}`: it holds {}",
+                            listing(&records)
+                        ),
+                    ));
+                }
+                [one] => *one,
+                [first, rest @ ..] => {
+                    if rest
+                        .iter()
+                        .any(|&at| records[at].table.rows != records[*first].table.rows)
+                    {
+                        return Err(Refusal::on(
+                            "record",
+                            format!(
+                                "`{file}` holds {} different horizons named `{name}`: {} - a name that picks two is no choice",
+                                found.len(),
+                                listing(&found.iter().map(|&at| records[at].clone()).collect::<Vec<_>>())
+                            ),
+                        ));
+                    }
+                    says.push(Note {
+                        key: "record-repeated",
+                        detail: format!(
+                            "`{file}` holds the horizon `{name}` {} times, row for row the same: the first (line {}) is written",
+                            found.len(),
+                            records[*first].start
+                        ),
+                    });
+                    *first
+                }
+            }
+        }
+    };
+    let record = records.remove(chosen);
+    let others: Vec<(String, String)> = records
+        .iter()
+        .map(|r| {
+            (
+                horizon_name(r),
+                r.value("surveyName").map(str::trim).unwrap_or("").to_string(),
+            )
+        })
+        .collect();
+    if !others.is_empty() {
+        says.push(Note {
+            key: "records-set-aside",
+            detail: format!(
+                "`{file}` holds {} other horizon(s), not written by this run: {}",
+                others.len(),
+                listing(&records)
+            ),
+        });
+    }
+    Ok(Picked {
+        header: export.header,
+        record,
+        others,
+    })
 }
 
 impl Read {
     fn table(&self) -> &Table {
         match self {
-            Read::Export(export) => &export.table,
+            Read::Export(export) => &export.record.table,
             Read::Table(table) => table,
         }
     }
@@ -590,7 +758,7 @@ impl Read {
     /// Where a row is, for a refusal: its file line when the format says it.
     fn place(&self, row: usize) -> String {
         match self {
-            Read::Export(export) => match export.lines.get(row) {
+            Read::Export(export) => match export.record.lines.get(row) {
                 Some(line) => format!("line {line}"),
                 None => format!("data row {}", row + 1),
             },
@@ -626,12 +794,21 @@ fn read_rows(
     file: &Document,
     text: &str,
     template: Option<&Template>,
+    wanted: Option<&str>,
     says: &mut Vec<Note>,
 ) -> Result<Read, Refusal> {
     if openworks::recognises(text) {
-        return openworks::read(&file.file, text)
-            .map(Read::Export)
-            .map_err(|why| Refusal::on("file", why));
+        let export = openworks::read(&file.file, text).map_err(|why| Refusal::on("file", why))?;
+        return pick(&file.file, export, wanted, says).map(|picked| Read::Export(Box::new(picked)));
+    }
+    if let Some(name) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+        return Err(Refusal::on(
+            "record",
+            format!(
+                "`record` names the horizon `{name}`, and `{}` is read as a table, which holds one: records are an export's",
+                file.file
+            ),
+        ));
     }
     let Some(template) = template else {
         return Err(Refusal::on(
@@ -923,12 +1100,24 @@ fn domain_of(word: &str) -> Option<Domain> {
 /// and a refusal naming both sources when they contradict.
 fn resolve_z(
     params: &SeismicHorizonParams,
-    export: Option<&Export>,
+    export: Option<&Picked>,
     z_column: Option<&Column>,
     z_domain: Option<Domain>,
     says: &mut Vec<Note>,
 ) -> Result<(Domain, String), Refusal> {
-    let stated = export.and_then(|e| e.value("dataDomain")).map(str::trim);
+    let stated = export.and_then(Picked::stated_domain);
+    if let Some((item, word)) = stated
+        && item == HORIZON_ATTRIBUTE
+        && domain_of(word).is_none()
+    {
+        return Err(Refusal::on(
+            "file",
+            format!(
+                "the export's z is its {item} `{word}`: a value carried on the horizon, not its time or depth - this operation writes geometry, and `domain` cannot make it one"
+            ),
+        ));
+    }
+    let stated = stated.map(|(_, word)| word);
 
     let (domain, domain_source) = if let Some(choice) = params.domain {
         let domain: Domain = choice.into();
@@ -939,7 +1128,7 @@ fn resolve_z(
             says.push(Note {
                 key: "domain-overridden",
                 detail: format!(
-                    "`domain` says {} and the export states dataDomain {word}: `domain` is the caller's word and wins",
+                    "`domain` says {} and the export states {word}: `domain` is the caller's word and wins",
                     domain_word(domain)
                 ),
             });
@@ -950,11 +1139,11 @@ fn resolve_z(
             Refusal::on(
                 "domain",
                 format!(
-                    "the export states dataDomain `{word}`, which is neither TIME nor DEPTH: give `domain`"
+                    "the export states the domain `{word}`, which is neither TIME nor DEPTH: give `domain`"
                 ),
             )
         })?;
-        (domain, format!("the export's dataDomain ({word})"))
+        (domain, format!("the export's stated domain ({word})"))
     } else if let Some(domain) = z_domain {
         (
             domain,
@@ -963,7 +1152,7 @@ fn resolve_z(
     } else {
         return Err(Refusal::on(
             "domain",
-            "nothing says whether z is a time or a depth: the export states no dataDomain and the template's kind for z does not say - give `domain`",
+            "nothing says whether z is a time or a depth: the export states no dataDomain (nor horizonAttribute) and the template's kind for z does not say - give `domain`",
         ));
     };
     if z_domain == Some(Domain::Time) && domain == Domain::Depth {
@@ -1360,14 +1549,53 @@ fn is_template(name: &str) -> bool {
 
 /// The export in the bag, read as far as its header and its single values - the
 /// head of the file, not its rows.
-fn export_in(bag: &Pieces) -> Option<Export> {
+///
+/// The first record only: the head of a file holding several says nothing of
+/// the others, which is why the plan refuses a proposed name that belongs to
+/// another record than the one `record` picks.
+fn export_in(bag: &Pieces) -> Option<Picked> {
     let (name, bytes) = documents(bag).find(|(name, _)| !is_template(name))?;
     let sample: Cow<'_, str> = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
     let head = head_of(&sample);
     if !openworks::recognises(head) {
         return None;
     }
-    openworks::read(name, head).ok()
+    let mut export = openworks::read(name, head).ok()?;
+    let record = export.records.swap_remove(0);
+    Some(Picked {
+        header: export.header,
+        record,
+        others: Vec::new(),
+    })
+}
+
+/// A name proposed from the first record, kept while `record` picks another:
+/// the title of one horizon written on another.
+fn borrowed_name(picked: &Picked, params: &SeismicHorizonParams) -> Result<(), Refusal> {
+    let chosen = horizon_name(&picked.record);
+    let survey = picked.value("surveyName").map(str::trim).unwrap_or("");
+    let title = params.naming.title();
+    let title = title.trim();
+    if title != chosen && picked.others.iter().any(|(horizon, _)| horizon == title) {
+        return Err(Refusal::on(
+            "title",
+            format!(
+                "`title` is `{title}`, the name of another horizon of the file than `{chosen}`, which is the one written - give `title` (the one proposed is read from the first horizon of the file)"
+            ),
+        ));
+    }
+    if let Some(given) = params.survey_title.as_deref().map(str::trim)
+        && given != survey
+        && picked.others.iter().any(|(_, other)| other == given)
+    {
+        return Err(Refusal::on(
+            "surveyTitle",
+            format!(
+                "`surveyTitle` is `{given}`, the survey of another horizon of the file, while `{chosen}` is picked on `{survey}` - give `surveyTitle`"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The text up to the first `SUGGESTION_LINES` data lines, cut at a line end.

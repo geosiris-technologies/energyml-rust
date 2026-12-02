@@ -19464,6 +19464,17 @@
       {
         "$type": "eml23.ParameterTemplate",
         "AllowedKind": [
+          "string"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "record",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
           "double"
         ],
         "IsInput": true,
