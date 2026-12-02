@@ -484,15 +484,18 @@ impl ExternalFiles {
             push(Origin::Offered(rank), path.clone(), &mut chosen);
         }
 
-        // 3. What the document says, absolute or relative to the folder.
+        // 3. What the document says, absolute or relative to the folder: the
+        //    name as written first, so that a file whose name really holds a
+        //    `%` wins, then the same name with its percent-escapes undone. Both
+        //    spellings are `Declared`: the document did name this file, in the
+        //    way a URI has to; the store says which one was used.
         if !declared.is_empty() {
-            let written = Path::new(declared);
-            if written.is_absolute() {
-                push(Origin::Declared, written.to_path_buf(), &mut chosen);
+            for path in self.spellings(declared) {
+                push(Origin::Declared, path, &mut chosen);
             }
-            if let Some(root) = &self.root {
-                for relative in [declared, bare] {
-                    push(Origin::Declared, root.join(relative), &mut chosen);
+            if let Some(decoded) = decoded_name(declared) {
+                for path in self.spellings(&decoded) {
+                    push(Origin::Declared, path, &mut chosen);
                 }
             }
         }
@@ -587,22 +590,52 @@ impl ExternalFiles {
         if let Some(path) = self.pinned(name) {
             return Ok(path.clone());
         }
-        let bare = bare_name(name);
-
-        let candidate = Path::new(name);
-        if candidate.is_absolute() && candidate.exists() {
-            return Ok(candidate.to_path_buf());
+        // The name as written first, so that a file whose name really holds a
+        // `%` is still found; then the name with its escapes undone.
+        if let Some(path) = self.spellings(name).into_iter().find(|path| path.exists()) {
+            return Ok(path);
         }
-        let root = self.root.as_deref().ok_or_else(missing)?;
-        // The name as written, then its last segment: the schema suggests a URI
-        // and fesapi writes a bare file name, and both occur.
-        for relative in [name, bare] {
-            let path = root.join(relative);
-            if path.exists() {
-                return Ok(path);
-            }
+        if let Some(decoded) = decoded_name(name)
+            && let Some(path) = self.spellings(&decoded).into_iter().find(|path| path.exists())
+        {
+            return Ok(path);
         }
         Err(missing())
+    }
+
+    /// The places one spelling of a name can be, in order: the name itself when
+    /// it is absolute, then the name and its last segment under the root.
+    ///
+    /// The schema suggests a URI and fesapi writes a bare file name, and both
+    /// occur. Used for the name as written and for the name decoded, so the two
+    /// are looked up the same way and nothing else decides it.
+    fn spellings(&self, name: &str) -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        let written = Path::new(name);
+        if written.is_absolute() {
+            paths.push(written.to_path_buf());
+        }
+        if let Some(root) = &self.root {
+            for relative in [name, bare_name(name)] {
+                paths.push(root.join(relative));
+            }
+        }
+        paths
+    }
+
+    /// Whether `path` is where `declared` points **only because its
+    /// percent-escapes were decoded**: the path of the decoded name, and not
+    /// also the path of the name as written.
+    ///
+    /// What a store asks to say so in a diagnostic. Used on a path that is
+    /// already known to be a [`Origin::Declared`] candidate; a pinned or an
+    /// offered path is the caller's own word and needs no such remark.
+    pub fn is_decoded_form(&self, declared: &str, path: &Path) -> bool {
+        decoded_name(declared).is_some_and(|decoded| {
+            let decoded_paths = self.spellings(&decoded);
+            decoded_paths.iter().any(|spelled| spelled == path)
+                && !self.spellings(declared).iter().any(|spelled| spelled == path)
+        })
     }
 
     /// Where a file of this name *would* go, whether or not it is there yet.
@@ -630,6 +663,9 @@ impl ExternalFiles {
         if candidate.is_absolute() {
             return Ok(candidate.to_path_buf());
         }
+        // The name as written, never decoded: writers keep the raw name until a
+        // separate decision (decoding here could write into another package's
+        // file of the same folder).
         // Beside the package, which is where every real EPC keeps its arrays.
         self.root
             .as_deref()
@@ -697,9 +733,157 @@ pub(crate) fn bare_name(name: &str) -> &str {
     name.rsplit(['/', '\\']).next().unwrap_or(name)
 }
 
+/// The name with its percent-escapes undone, when that is **a different name
+/// worth looking up**; `None` otherwise.
+///
+/// The one door every file name goes through, whether it came from the `Target`
+/// of a `.rels` or from the `URI` of an `ExternalDataArrayPart`: the decoder is
+/// [`crate::percent::decode`], shared with `energyml-build`.
+///
+/// `None` when nothing was escaped, when an escape is malformed (the name as
+/// written is the only one, and nothing panics), and when decoding would change
+/// *where* the name points rather than what it is called. A decoded name is
+/// refused when it contains any `..` path segment (even if the written name had
+/// one), when it contains a `:` (an NTFS alternate data stream such as `A.h5:x`,
+/// and so also a drive letter), or when it becomes absolute while the written
+/// name was relative. `%2F` or `%2E%2E%2F` is the way to smuggle a path out of
+/// the package's folder through a name that looked harmless. The name as
+/// written is still tried in every one of these cases.
+///
+/// A `+` is **not** read as a space: in the path of a URI it is a plus sign, and
+/// reading it otherwise would be a guess.
+fn decoded_name(name: &str) -> Option<String> {
+    let decoded = crate::percent::decode(name)?;
+    if decoded == name || decoded.is_empty() || decoded.contains(['\0', ':']) {
+        return None;
+    }
+    let rooted = |text: &str| text.starts_with(['/', '\\']) || Path::new(text).is_absolute();
+    if decoded.split(['/', '\\']).any(|part| part == "..") || (rooted(&decoded) && !rooted(name)) {
+        return None;
+    }
+    Some(decoded)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder of the test's own, one per call: tests run in parallel threads.
+    fn folder(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("energyml-external-names-{}-{case}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a temporary folder");
+        dir
+    }
+
+    #[test]
+    fn an_escaped_name_finds_the_file_with_the_plain_name() {
+        let dir = folder("escaped");
+        std::fs::write(dir.join("A B.h5"), b"x").unwrap();
+        let files = ExternalFiles::with_root(&dir);
+        assert_eq!(files.resolve("A%20B.h5").unwrap(), dir.join("A B.h5"));
+        // The candidates list carries it too, as `Declared`, which is what the
+        // optimistic first guess of a read looks at.
+        let stated = files.stated_candidates("A%20B.h5", None);
+        assert_eq!(stated.len(), 1);
+        assert_eq!(stated[0].path, dir.join("A B.h5"));
+        assert_eq!(stated[0].origin, Origin::Declared);
+        // ... and the store can tell that the decoded name is what was used.
+        assert!(files.is_decoded_form("A%20B.h5", &stated[0].path));
+        // Accented letters, as UTF-8 bytes.
+        std::fs::write(dir.join("Lutétien.h5"), b"x").unwrap();
+        assert_eq!(
+            files.resolve("Lut%C3%A9tien.h5").unwrap(),
+            dir.join("Lutétien.h5")
+        );
+        // The name as a path of a URI: decoded, then its last segment.
+        assert_eq!(files.resolve("sub%2FA%20B.h5").unwrap(), dir.join("A B.h5"));
+        // Break it: drop the decoded spelling in `resolve` and `gather`.
+    }
+
+    #[test]
+    fn a_file_whose_name_really_holds_a_percent_is_used_as_written() {
+        let dir = folder("literal");
+        std::fs::write(dir.join("A%20B.h5"), b"x").unwrap();
+        // The decoded file is there too: the name as written still wins.
+        std::fs::write(dir.join("A B.h5"), b"y").unwrap();
+        let files = ExternalFiles::with_root(&dir);
+        assert_eq!(files.resolve("A%20B.h5").unwrap(), dir.join("A%20B.h5"));
+        let stated = files.stated_candidates("A%20B.h5", None);
+        assert_eq!(stated[0].path, dir.join("A%20B.h5"));
+        assert!(
+            !files.is_decoded_form("A%20B.h5", &stated[0].path),
+            "no diagnostic for the name as written"
+        );
+        // Break it: try the decoded name first in `gather` and `resolve`.
+    }
+
+    #[test]
+    fn a_malformed_escape_is_looked_up_as_written_and_never_panics() {
+        let dir = folder("malformed");
+        std::fs::write(dir.join("A%2.h5"), b"x").unwrap();
+        std::fs::write(dir.join("A%ZZ.h5"), b"x").unwrap();
+        let files = ExternalFiles::with_root(&dir);
+        assert_eq!(files.resolve("A%2.h5").unwrap(), dir.join("A%2.h5"));
+        assert_eq!(files.resolve("A%ZZ.h5").unwrap(), dir.join("A%ZZ.h5"));
+        // Absent, and still no panic, whatever the tail of the name.
+        for name in ["B%2.h5", "B%", "B%ZZ.h5", "%", "%%", "B%2"] {
+            assert!(files.resolve(name).is_err(), "`{name}` names no file");
+            let _ = files.candidates(name, None);
+            assert!(!files.is_decoded_form(name, &dir.join(name)));
+        }
+        assert_eq!(decoded_name("A%2.h5"), None);
+        // Break it: make `decode` skip a bad escape instead of refusing the name.
+    }
+
+    #[test]
+    fn a_plus_is_not_a_space() {
+        let dir = folder("plus");
+        std::fs::write(dir.join("Base and Top.h5"), b"x").unwrap();
+        let files = ExternalFiles::with_root(&dir);
+        assert!(files.resolve("Base+and+Top.h5").is_err());
+        // Break it: map `+` to a space before the lookup.
+    }
+
+    #[test]
+    fn decoding_never_moves_a_name_out_of_the_folder() {
+        let dir = folder("climb");
+        std::fs::write(dir.join("secret.h5"), b"x").unwrap();
+        let inner = dir.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let files = ExternalFiles::with_root(&inner);
+        // `..` and an absolute path appear only once decoded: refused.
+        assert!(files.resolve("%2E%2E%2Fsecret.h5").is_err());
+        assert_eq!(decoded_name("%2Fetc%2Fx.h5"), None);
+        assert_eq!(decoded_name("%2E%2E%2Fx.h5"), None);
+        // Break it: drop the `rooted` / `climbs` guard in `decoded_name`.
+    }
+
+    #[test]
+    fn a_write_keeps_the_name_as_written() {
+        let dir = folder("destination");
+        let files = ExternalFiles::with_root(&dir);
+        std::fs::write(dir.join("A B.h5"), b"x").unwrap();
+        assert_eq!(files.destination_for("A%20B.h5").unwrap(), dir.join("A%20B.h5"));
+        // Break it: decode in `destination_for`, and a write lands in a file
+        // that may belong to another package of the folder.
+    }
+
+    #[test]
+    fn a_decoded_name_that_climbs_or_names_a_stream_is_refused() {
+        let dir = folder("refused");
+        let inner = dir.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        std::fs::write(inner.join("A.h5%3Ax"), b"x").unwrap();
+        let files = ExternalFiles::with_root(&inner);
+        // `..` in the decoded name, even when the written name has one too.
+        assert_eq!(decoded_name("../%2E%2E/x.h5"), None);
+        // A `:` once decoded (an NTFS alternate data stream): refused, and the
+        // name as written is still the one tried.
+        assert_eq!(decoded_name("A.h5%3Ax"), None);
+        assert_eq!(files.resolve("A.h5%3Ax").unwrap(), inner.join("A.h5%3Ax"));
+        // Break it: drop the `..` or `:` test in `decoded_name`.
+    }
 
     #[test]
     fn an_h5_argument_with_an_equals_in_its_path_is_a_path() {

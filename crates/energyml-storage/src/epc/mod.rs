@@ -54,6 +54,7 @@ use energyml_core::registry::{DynObject, ReadMode, Registry};
 
 use crate::array::Resolution;
 use crate::backend::{ArrayDeparture, Origin};
+use crate::graph::same_qualified_type;
 use energyml_core::value::Reflect;
 
 use crate::array::{ArrayData, ArrayLocation, ArrayMetadata, ByteOrder, ProxyResolver};
@@ -284,6 +285,13 @@ fn normal_version(version: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Whether every entry is one object's type (perhaps in several versions): the
+/// uuid then says which object, whatever type a reference gave it.
+fn is_one_type(live: &[Live<'_>]) -> bool {
+    live.iter()
+        .all(|one| same_qualified_type(&live[0].summary.qualified_type, &one.summary.qualified_type))
+}
+
 /// What [`EpcStore::array_departures`] is built from: for each `(declared
 /// name, file read)`, why that file, and the datasets that came from it.
 type DepartureLog = std::collections::BTreeMap<(String, PathBuf), (Origin, BTreeSet<String>)>;
@@ -331,6 +339,9 @@ pub struct EpcStore {
     /// The search opens files to ask what they hold; without this, a package
     /// with a thousand arrays would pay for that a thousand times.
     array_files: Mutex<HashMap<(String, String), std::path::PathBuf>>,
+    /// The `(declared name, file)` pairs already reported as read through the
+    /// decoded name, so that the note is made once and not looked for again.
+    decoded_noted: Mutex<std::collections::HashSet<(String, std::path::PathBuf)>>,
     /// The `externalResource` of a part's `.rels`, remembered by part name.
     ///
     /// # Why this is not a micro-optimisation
@@ -588,6 +599,7 @@ impl EpcStore {
             diagnostics: Mutex::new(diagnostics),
             departures: Mutex::new(DepartureLog::new()),
             array_files: Mutex::new(HashMap::new()),
+            decoded_noted: Mutex::new(std::collections::HashSet::new()),
             external_resources: Mutex::new(HashMap::new()),
             external_files: OnceLock::new(),
             archive_media: OnceLock::new(),
@@ -746,8 +758,10 @@ impl EpcStore {
     /// required when there is one. So:
     ///
     /// - a **versioned** uri (`(uuid=…,version='…')`, Identifier Specification
-    ///   v5.0 §3.4.2, p. 14) names exactly that entry, or nothing -
-    ///   [`Error::NotFound`];
+    ///   v5.0 §3.4.2, p. 14) names the entry of that version, else the entry
+    ///   that declares none (nothing contradicts it, §3.4.2.1, p. 15; see
+    ///   [`identity::version_fit`]), else nothing - [`Error::NotFound`]; an
+    ///   entry of another version is never an answer;
     /// - a **short** uri names the one entry of its (uuid, type); when there
     ///   are several, the one that declares no version, if exactly one does not
     ///   (§3.4.2.1, p. 15 leaves *the most recent* to the server and ETP 1.2
@@ -755,9 +769,16 @@ impl EpcStore {
     ///   [`Error::Ambiguous`], naming every candidate;
     /// - a **bare uuid** names the one entry that carries it, or is ambiguous.
     ///
-    /// A type that differs only by its release still resolves while there is a
-    /// single candidate (*a wrong version is not a wrong type*): it is the
-    /// checker's business to report it, not the lookup's to refuse it.
+    /// The **type** narrows in rank: the entries spelled exactly as the uri
+    /// says; else those of the same type once case and the `obj_` prefix are
+    /// ignored (`resqml20.obj_X` finds `resqml20.X` and the reverse); else, when
+    /// every entry of the uuid is one type (one object, perhaps in several
+    /// versions), the uuid decides - a type that differs only by its release,
+    /// or that moved between packages, still resolves (*a wrong version is not
+    /// a wrong type*: it is the checker's business to report it); else
+    /// several different objects share the uuid and none is the one asked:
+    /// [`Error::Ambiguous`], naming them, never one picked. The version rule
+    /// above then chooses inside what is left.
     pub fn resolve(&self, uri: &str) -> Result<&ObjectSummary> {
         self.resource(uri)
     }
@@ -960,22 +981,52 @@ impl EpcStore {
         if live.is_empty() {
             return Err(Error::NotFound(given.to_string()));
         }
-        // The type narrows when it matches something; when it matches nothing it
-        // is a release apart, and the uuid alone decides.
-        if let Some(qualified_type) = qualified_type
-            && live
+        // The type narrows, ranked: (a) the type spelled exactly as asked; else
+        // (b) the same type once case and the `obj_` prefix are noise (the
+        // graph's rule); else (c) when every entry of the uuid is one object
+        // (one type, perhaps in several versions) the uuid decides - a release
+        // apart, a type that moved between packages; else (d) several different
+        // objects share the uuid and none is the one asked: refused by name,
+        // never one of them picked.
+        if let Some(wanted) = qualified_type {
+            if live.iter().any(|one| one.summary.qualified_type == wanted) {
+                live.retain(|one| one.summary.qualified_type == wanted);
+            } else if live
                 .iter()
-                .any(|one| one.summary.qualified_type == qualified_type)
-        {
-            live.retain(|one| one.summary.qualified_type == qualified_type);
-        }
-        if let Some(wanted) = version {
-            let hits = live.iter().filter(|one| one.version == Some(wanted)).count();
-            match hits {
-                0 if reference && live.len() == 1 => return Ok(live.remove(0)),
-                0 => return Err(Error::NotFound(given.to_string())),
-                _ => live.retain(|one| one.version == Some(wanted)),
+                .any(|one| same_qualified_type(wanted, &one.summary.qualified_type))
+            {
+                live.retain(|one| same_qualified_type(wanted, &one.summary.qualified_type));
+            } else if !is_one_type(&live) {
+                return Err(Error::Ambiguous {
+                    uri: given.to_string(),
+                    candidates: live.iter().map(|one| one.summary.uri.clone()).collect(),
+                });
             }
+        }
+        // The version follows `identity::version_fit`, the one rule: an exact
+        // entry first, else the entries nothing contradicts (one side names no
+        // version). A contradicting version is another object, never an answer.
+        if let Some(wanted) = version {
+            let fits: Vec<identity::VersionFit> = live
+                .iter()
+                .map(|one| identity::version_fit(Some(wanted), one.version))
+                .collect();
+            let best = if fits.contains(&identity::VersionFit::Exact) {
+                identity::VersionFit::Exact
+            } else {
+                identity::VersionFit::Compatible
+            };
+            if !fits.contains(&best) {
+                // Every entry contradicts. A reference to a stale copy is still
+                // answered when it has a single candidate; an address is not.
+                return if reference && live.len() == 1 {
+                    Ok(live.remove(0))
+                } else {
+                    Err(Error::NotFound(given.to_string()))
+                };
+            }
+            let mut fits = fits.into_iter();
+            live.retain(|_| fits.next() == Some(best));
         }
         if live.len() == 1 {
             return Ok(live.remove(0));
@@ -987,9 +1038,7 @@ impl EpcStore {
         // resolve a reference through `ObjectSource::object(uuid)`, and a
         // reference to the original of a versioned copy must not stop resolving
         // because the copy arrived. Two types under one uuid stay ambiguous.
-        let one_type = live
-            .iter()
-            .all(|one| one.summary.qualified_type == live[0].summary.qualified_type);
+        let one_type = is_one_type(&live);
         if (qualified_type.is_some() || one_type) && version.is_none() {
             let bare: Vec<usize> = live
                 .iter()
@@ -2406,7 +2455,10 @@ impl EpcStore {
                 break;
             }
             match self.backends.find(location, &candidate.path) {
-                Ok(backend) => return Ok((backend, candidate.path.clone())),
+                Ok(backend) => {
+                    self.note_decoded_name(location, &declared, candidate.origin, &candidate.path);
+                    return Ok((backend, candidate.path.clone()));
+                }
                 Err(why) => no_backend.get_or_insert(why),
             };
         }
@@ -2478,6 +2530,7 @@ impl EpcStore {
                 }
             }
 
+            self.note_decoded_name(location, &declared, candidate.origin, &candidate.path);
             if candidate.origin.is_a_departure() {
                 self.departures
                     .lock()
@@ -3819,6 +3872,49 @@ impl EpcStore {
             .collect()
     }
 
+    /// Say that the file read is the one the document names **once its
+    /// percent-escapes were decoded** (`A%20B.h5` read as `A B.h5`).
+    ///
+    /// Not a departure of [`Origin`]: the document did name this file, in the
+    /// way a URI has to. But the name as written did not match anything, and a
+    /// reader that only worked because it guessed the decoding should say so.
+    /// Silent for a pinned or offered path, and for the name as written. A note,
+    /// made once per `(declared name, file)`.
+    fn note_decoded_name(
+        &self,
+        location: &ArrayLocation,
+        declared: &str,
+        origin: Origin,
+        path: &std::path::Path,
+    ) {
+        if origin != Origin::Declared || !self.external.is_decoded_form(declared, path) {
+            return;
+        }
+        // Decided once per (declared name, file): the set answers on every
+        // later read, so the diagnostics are not rescanned for each array.
+        let first = self
+            .decoded_noted
+            .lock()
+            .expect("the decoded-names lock is never held across a panic")
+            .insert((declared.to_string(), path.to_path_buf()));
+        if first {
+            // A note, not a warning: a conformant package escapes the spaces
+            // of a file name, so this is no departure from the specification.
+            self.diagnostics
+                .lock()
+                .expect("the diagnostics lock is never held across a panic")
+                .push(Diagnostic {
+                    severity: crate::error::Severity::Note,
+                    part: location.field_path.clone(),
+                    message: format!(
+                        "the array names `{declared}`; read `{}`, the name with its \
+                         percent-escapes decoded",
+                        path.display()
+                    ),
+                });
+        }
+    }
+
     /// Record a departure, once. The same fallback taken for three hundred
     /// arrays is one problem, not three hundred lines.
     fn record(&self, diagnostic: Diagnostic) {
@@ -5131,5 +5227,220 @@ mod tests {
         assert!(!is_candidate_part("docProps/core.xml"));
         assert!(!is_candidate_part("media/report.pdf"));
         assert!(is_candidate_part("resqml20/obj_Activity_x.xml"));
+    }
+
+    // -----------------------------------------------------------------------
+    // `choose`: the one rule for an address and for a reference (#30, #31)
+    // -----------------------------------------------------------------------
+
+    /// Every held entry shares one fabricated uuid; `held` gives each its
+    /// qualified type and `objectVersion`. Answers the `uri` of the entry
+    /// chosen, which is `held-<position>`.
+    fn pick(
+        held: &[(&str, Option<&str>)],
+        wanted_type: Option<&str>,
+        wanted_version: Option<&str>,
+        reference: bool,
+    ) -> Result<String> {
+        let summaries: Vec<ObjectSummary> = held
+            .iter()
+            .enumerate()
+            .map(|(at, (qualified_type, _))| {
+                ObjectSummary::new(
+                    format!("held-{at}"),
+                    "7c900000-0000-4000-8000-0000000000f1",
+                    *qualified_type,
+                )
+            })
+            .collect();
+        let live: Vec<Live<'_>> = summaries
+            .iter()
+            .zip(held)
+            .map(|(summary, (_, version))| Live {
+                slot: "slot",
+                summary,
+                version: *version,
+                archive: None,
+                nested: None,
+            })
+            .collect();
+        EpcStore::choose(live, wanted_type, wanted_version, "asked", reference)
+            .map(|chosen| chosen.summary.uri.clone())
+    }
+
+    const PLAIN: &str = "resqml22.BoundaryFeature";
+
+    #[test]
+    fn a_versioned_address_reaches_the_entry_that_declares_no_version() {
+        let held = [(PLAIN, None)];
+        // The address and the reference say the same thing (#30).
+        assert_eq!(pick(&held, Some(PLAIN), Some("0"), false).unwrap(), "held-0");
+        assert_eq!(pick(&held, Some(PLAIN), Some("0"), true).unwrap(), "held-0");
+        // Break it: put back `0 => return Err(NotFound)` for `reference == false`.
+    }
+
+    #[test]
+    fn a_contradicting_version_is_never_answered_by_another_version() {
+        let held = [(PLAIN, Some("1")), (PLAIN, Some("2"))];
+        for reference in [false, true] {
+            assert!(matches!(
+                pick(&held, Some(PLAIN), Some("3"), reference),
+                Err(Error::NotFound(_))
+            ));
+        }
+        // One entry that contradicts: an address refuses it, a reference keeps
+        // the grace it always had (the checker reports the stale copy).
+        let lone = [(PLAIN, Some("1"))];
+        assert!(matches!(
+            pick(&lone, Some(PLAIN), Some("2"), false),
+            Err(Error::NotFound(_))
+        ));
+        assert_eq!(pick(&lone, Some(PLAIN), Some("2"), true).unwrap(), "held-0");
+        // Break it: treat `Contradicts` as `Compatible` in `choose`.
+    }
+
+    #[test]
+    fn an_exact_version_beats_the_entry_that_declares_none() {
+        let held = [(PLAIN, None), (PLAIN, Some("1"))];
+        assert_eq!(pick(&held, Some(PLAIN), Some("1"), false).unwrap(), "held-1");
+        // A version nobody carries: the unversioned entry is the only one
+        // nothing contradicts.
+        assert_eq!(pick(&held, Some(PLAIN), Some("2"), false).unwrap(), "held-0");
+        // Break it: keep every non-contradicting entry even when one is exact.
+    }
+
+    #[test]
+    fn several_compatible_entries_are_ambiguous() {
+        let held = [(PLAIN, None), (PLAIN, None)];
+        for reference in [false, true] {
+            assert!(matches!(
+                pick(&held, Some(PLAIN), Some("0"), reference),
+                Err(Error::Ambiguous { .. })
+            ));
+        }
+        // Break it: return the first compatible entry instead of refusing.
+    }
+
+    #[test]
+    fn the_obj_prefix_of_a_2_0_type_is_not_part_of_its_identity() {
+        let with = "resqml20.obj_MdDatum";
+        let without = "resqml20.MdDatum";
+        assert_eq!(
+            pick(&[(without, None)], Some(with), None, true).unwrap(),
+            "held-0"
+        );
+        assert_eq!(
+            pick(&[(with, None)], Some(without), None, true).unwrap(),
+            "held-0"
+        );
+        assert_eq!(
+            pick(&[(without, None)], Some(with), None, false).unwrap(),
+            "held-0"
+        );
+        // Break it: compare `summary.qualified_type == wanted` again.
+    }
+
+    #[test]
+    fn two_types_under_one_uuid_never_answer_each_other() {
+        let held = [("resqml20.obj_MdDatum", None), ("resqml20.obj_Other", None)];
+        assert_eq!(
+            pick(&held, Some("resqml20.MdDatum"), None, true).unwrap(),
+            "held-0"
+        );
+        assert_eq!(
+            pick(&held, Some("resqml20.obj_Other"), None, true).unwrap(),
+            "held-1"
+        );
+        // A third type under a uuid that holds two different objects: refused
+        // by name, never one of the two picked.
+        for reference in [false, true] {
+            match pick(&held, Some("resqml20.obj_Third"), None, reference) {
+                Err(Error::Ambiguous { candidates, .. }) => assert_eq!(candidates.len(), 2),
+                other => panic!("expected `Ambiguous`, got {other:?}"),
+            }
+        }
+        // Break it: pick the first entry when no type matches.
+    }
+
+    #[test]
+    fn a_type_mismatch_over_one_object_in_two_versions_follows_the_version() {
+        // The shape of a stored section naming a type the entries do not carry:
+        // one object (one type) in versions 1 and 2, a reference at version 2.
+        let held = [(PLAIN, Some("1")), (PLAIN, Some("2"))];
+        assert_eq!(
+            pick(&held, Some("resqml22.PolylineSetRepresentation"), Some("2"), true).unwrap(),
+            "held-1"
+        );
+        assert_eq!(
+            pick(
+                &held,
+                Some("resqml22.PolylineSetRepresentation"),
+                Some("2"),
+                false
+            )
+            .unwrap(),
+            "held-1"
+        );
+        // Break it: refuse (NotFound) a type that matches no entry of a one-type uuid.
+    }
+
+    #[test]
+    fn the_type_is_compared_without_case() {
+        let held = [("resqml22.BoundaryFeature", None)];
+        assert_eq!(
+            pick(&held, Some("RESQML22.boundaryfeature"), None, false).unwrap(),
+            "held-0"
+        );
+        // Two objects under one uuid: the case-insensitive match still picks.
+        let two = [("resqml22.BoundaryFeature", None), ("resqml22.Other", None)];
+        assert_eq!(
+            pick(&two, Some("resqml22.BOUNDARYFEATURE"), None, true).unwrap(),
+            "held-0"
+        );
+        // Break it: compare with `==` only.
+    }
+
+    #[test]
+    fn a_type_that_moved_between_packages_resolves_when_it_is_the_one_entry() {
+        let held = [("resqml20.obj_PropertyKind", None)];
+        assert_eq!(
+            pick(&held, Some("eml23.PropertyKind"), None, true).unwrap(),
+            "held-0"
+        );
+        assert_eq!(
+            pick(&held, Some("eml23.PropertyKind"), None, false).unwrap(),
+            "held-0"
+        );
+        // Break it: require a matching type before the uuid decides.
+    }
+
+    #[test]
+    fn the_exact_spelling_wins_over_the_obj_variant() {
+        let held = [("resqml20.obj_X", None), ("resqml20.X", None)];
+        assert_eq!(pick(&held, Some("resqml20.X"), None, false).unwrap(), "held-1");
+        assert_eq!(
+            pick(&held, Some("resqml20.obj_X"), None, false).unwrap(),
+            "held-0"
+        );
+        // Break it: rank the normalised match level with the exact one.
+    }
+
+    #[test]
+    fn a_type_a_release_apart_still_resolves_alone() {
+        let held = [("resqml22.BoundaryFeature", None)];
+        assert_eq!(
+            pick(&held, Some("resqml20.obj_BoundaryFeature"), None, true).unwrap(),
+            "held-0"
+        );
+        // The exact release wins over the one apart.
+        let both = [
+            ("resqml20.obj_BoundaryFeature", None),
+            ("resqml22.BoundaryFeature", None),
+        ];
+        assert_eq!(
+            pick(&both, Some("resqml22.BoundaryFeature"), None, true).unwrap(),
+            "held-1"
+        );
+        // Break it: refuse every type whose release differs.
     }
 }

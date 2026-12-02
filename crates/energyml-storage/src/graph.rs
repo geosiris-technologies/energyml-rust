@@ -1050,8 +1050,9 @@ pub fn repair_references(
     out
 }
 
-/// Two qualified types naming the same type: `obj_` and case are noise.
-fn same_qualified_type(a: &str, b: &str) -> bool {
+/// Two qualified types naming the same type: `obj_` and case are noise. The
+/// store's lookup (`epc::choose`) compares types with this same rule.
+pub(crate) fn same_qualified_type(a: &str, b: &str) -> bool {
     match (
         identity::parse_qualified_type(a),
         identity::parse_qualified_type(b),

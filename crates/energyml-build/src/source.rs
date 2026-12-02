@@ -67,6 +67,9 @@ pub fn source_of(input: &str) -> Source {
 /// the accent matters, because the stage is compared without folding it
 /// ([`crate::sigeol::Unit::side_for`]).
 ///
+/// Decoding is all or nothing: a segment with one malformed escape is left
+/// whole, as written (`a%zz%20b.json` stays so), never half decoded.
+///
 /// Falls back to the whole text when there is nothing better: an address ending
 /// in a slash names no file, and answering an empty string would give an import
 /// a nameless collection rather than one it can say something about.
@@ -95,40 +98,13 @@ pub fn name_of(source: &Source) -> String {
                 return url.clone();
             };
             match tail.rsplit('/').find(|part| !part.is_empty()) {
-                Some(part) => unescape(part),
+                // The decoder is storage's, shared with the external file
+                // lookup. A name it cannot decode stays as it was written.
+                Some(part) => energyml_storage::percent::decode(part).unwrap_or_else(|| part.to_string()),
                 None => url.clone(),
             }
         }
     }
-}
-
-/// Percent-escapes undone, bytes decoded as UTF-8.
-///
-/// Anything that does not decode is left **exactly as it was**: a name is for a
-/// person to recognise, and a replacement character in the middle of one is
-/// worse than the escape it replaced.
-fn unescape(text: &str) -> String {
-    if !text.contains('%') {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut at = 0usize;
-    while at < bytes.len() {
-        if bytes[at] == b'%' && at + 2 < bytes.len() {
-            let pair = std::str::from_utf8(&bytes[at + 1..at + 3])
-                .ok()
-                .and_then(|two| u8::from_str_radix(two, 16).ok());
-            if let Some(byte) = pair {
-                out.push(byte);
-                at += 3;
-                continue;
-            }
-        }
-        out.push(bytes[at]);
-        at += 1;
-    }
-    String::from_utf8(out).unwrap_or_else(|_| text.to_string())
 }
 
 #[cfg(test)]
