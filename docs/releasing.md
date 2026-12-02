@@ -51,9 +51,13 @@ Publishing a release or a pre-release starts, each from the release:
 Each workflow first checks that the tag names the version of the manifests, and stops
 before uploading anything otherwise.
 
-Between releases, every push to `main` or `dev` that touches the crates
-publishes a development build of the wheels to TestPyPI (`X.Y.(Z+1).devN`), and
-every push to `main` the image `edge`. Neither is a release.
+Between releases, every push to `main` that touches the crates publishes a
+development build of the wheels to TestPyPI (`X.Y.(Z+1).devN`), and the image
+`edge`. Neither is a release. A push to `dev` builds the same wheels without
+publishing them: a build is about 350 MB, and TestPyPI caps a project at 10 GB.
+When it is full anyway, the old development versions are deleted by hand (the
+web interface, or a tool such as `pypi-cleanup` with the maintainer's login):
+an API token cannot delete.
 
 Dependency updates (Dependabot) target `dev`, like any other change.
 

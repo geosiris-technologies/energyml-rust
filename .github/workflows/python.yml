@@ -5,7 +5,7 @@ name: python
 # `hdf5-static`): a wheel needs no HDF5 on the machine that installs it.
 #  - pull request touching the crates: one Linux wheel, installed and smoke-tested;
 #  - push to main or dev: the full matrix and the sdist, at a development version
-#    X.Y.(Z+1).devN (N = the run number), published to TestPyPI;
+#    X.Y.(Z+1).devN (N = the run number); published to TestPyPI from main only;
 #  - a published GitHub release `vX.Y.Z` (the one that publishes everything, see
 #    docs/releasing.md), or a tag `python-vX.Y.Z` for the Python package alone: the
 #    full matrix and the sdist at the crate's own version, published to PyPI.
@@ -237,13 +237,16 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   # The development versions, to TestPyPI (its own publisher, environment `testpypi`),
-  # from main and dev only, once TESTPYPI_PUBLISH is 'true'. Install one with
+  # from main only, once TESTPYPI_PUBLISH is 'true'. Not from dev: a build is about
+  # 350 MB (every wheel and the sdist) and TestPyPI caps a project at 10 GB, so
+  # publishing every push to dev filled it in under thirty pushes and refused the
+  # rest. Install one with
   #   pip install --pre -i https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ energyml-rust
   # (numpy comes from PyPI). A run attempted again re-uploads its files: skipped.
   publish-test:
     needs: [wheels, sdist]
     runs-on: ubuntu-latest
-    if: ${{ github.ref_type == 'branch' && (github.ref_name == 'main' || github.ref_name == 'dev') && vars.TESTPYPI_PUBLISH == 'true' }}
+    if: ${{ github.ref_type == 'branch' && github.ref_name == 'main' && vars.TESTPYPI_PUBLISH == 'true' }}
     environment: testpypi
     permissions:
       id-token: write
