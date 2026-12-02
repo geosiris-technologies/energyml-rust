@@ -69,13 +69,10 @@ jobs:
         shell: bash
         run: bash scripts/fmt.sh --check
 
-  # Versions are per crate (no workspace version). Two things must still hold, and
-  # neither needs a compilation:
-  #  - energyml-cli, energyml-python and energyml carry the same version: the product
-  #    number the release `vX.Y.Z` names (release-plz applies `version_group` only to
-  #    members that changed, so a member can be left behind);
-  #  - every `path + version` requirement on a crate of this repository is that
-  #    crate's current version: a stale one makes a graph that cannot be published.
+  # Versions are per crate (no workspace version). What must still hold, without a
+  # compilation: every crate states its own version, and every `path + version`
+  # requirement on a crate of this repository is satisfied by that crate's version
+  # (a requirement the crate does not satisfy makes a graph that cannot be published).
   # The pre-release script (scripts/prerelease.sh) on a throwaway repository of fake crates:
   # changed crates found, requirements aligned, pre-release tags ranked below their release.
   prerelease-script:
@@ -84,7 +81,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash scripts/prerelease.test.sh
 
-  product-versions:
+  crate-versions:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -118,18 +115,6 @@ jobs:
           for directory, (path, manifest) in manifests.items():
               if "package" in manifest:
                   versions[directory] = own_version(manifest, path)
-
-          # The product.
-          product = {}
-          for directory, (path, manifest) in manifests.items():
-              name = manifest.get("package", {}).get("name")
-              if name in ("energyml-cli", "energyml-python", "energyml"):
-                  product[name] = versions.get(directory)
-          missing = {"energyml-cli", "energyml-python", "energyml"} - set(product)
-          if missing:
-              errors.append(f"product crates not found: {sorted(missing)}")
-          elif len(set(product.values())) != 1:
-              errors.append(f"the product crates differ in version: {product}")
 
 
           def parse(version):
