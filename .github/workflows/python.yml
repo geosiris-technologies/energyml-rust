@@ -9,7 +9,8 @@ name: python
 #  - a published GitHub release `vX.Y.Z` (the one that publishes everything, see
 #    docs/releasing.md), or a tag `python-vX.Y.Z` for the Python package alone: the
 #    full matrix and the sdist at the crate's own version, published to PyPI.
-#    Releases go to PyPI only, development versions to TestPyPI only.
+#    Releases go to PyPI only, development versions to TestPyPI only. Files PyPI
+#    already holds are skipped, so a rerun does not fail.
 on:
   pull_request:
     paths:
@@ -51,12 +52,14 @@ env:
 
 jobs:
   # The version the wheels carry. A tag must name exactly the version the crate
-  # declares (version.workspace -> Cargo.toml), and the wheels keep it (empty
+  # declares (its own version in Cargo.toml, equal to the energyml-cli version: the
+  # product number, see ci.yml `product-versions`), and the wheels keep it (empty
   # output: pyproject's dynamic version, read from Cargo.toml). A push to a branch
   # builds a PEP 440 development version above the last release: X.Y.(Z+1).devN,
   # or X.Y.Z.devN when the crate already carries a pre-release (X.Y.Z-alpha.1 on dev).
   version:
-    if: github.event_name == 'push' || github.event_name == 'release'
+    # A GitHub release of one library (`<crate>-vX.Y.Z`) is not the product's: no wheel.
+    if: github.event_name == 'push' || (github.event_name == 'release' && startsWith(github.ref_name, 'v'))
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -235,6 +238,9 @@ jobs:
           path: dist
           merge-multiple: true
       - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          # Rerunning a release must not fail on files PyPI already holds.
+          skip-existing: true
 
   # The development versions, to TestPyPI (its own publisher, environment `testpypi`),
   # from main only, once TESTPYPI_PUBLISH is 'true'. Not from dev: a build is about

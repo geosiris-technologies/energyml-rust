@@ -3,7 +3,10 @@ name: release-cli
 # Builds the `energyml` command for the supported targets and attaches one archive
 # per target to a GitHub release: the release `vX.Y.Z` (or the pre-release
 # `vX.Y.Z-alpha.N`) a maintainer publishes, the one that publishes everything (see
-# docs/releasing.md). A manual run (`gh workflow run release-cli.yml --ref <tag>`)
+# docs/releasing.md). The tag must equal the version of the energyml-cli crate (the
+# product number, shared with energyml-python and the energyml facade); this workflow
+# publishes only the CLI archives, crates.io and PyPI are other workflows' business.
+# A manual run (`gh workflow run release-cli.yml --ref <tag>`)
 # rebuilds the archives of an existing release.
 #
 # Later option: replace this matrix with cargo-dist (installers, Homebrew tap,
@@ -22,8 +25,9 @@ env:
 
 jobs:
   version:
-    # A manual run on a branch would build archives named after the branch.
-    if: startsWith(github.ref, 'refs/tags/')
+    # A manual run on a branch would build archives named after the branch; a GitHub release
+    # of one library (`<crate>-vX.Y.Z`) is not the product's, and builds no archive.
+    if: startsWith(github.ref, 'refs/tags/') && (startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'energyml-cli-v'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -35,9 +39,10 @@ jobs:
           # publish one version under the name of another. crates.io and PyPI refuse it; so here.
           crate=$(python3 - <<'EOF'
           import tomllib
-          cli = tomllib.load(open("crates/energyml-cli/Cargo.toml", "rb"))["package"]["version"]
-          if isinstance(cli, dict):
-              cli = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          # Every crate carries its own literal version; there is no workspace version.
+          cli = tomllib.load(open("crates/energyml-cli/Cargo.toml", "rb"))["package"].get("version")
+          if not isinstance(cli, str):
+              raise SystemExit("energyml-cli has no explicit version in its Cargo.toml")
           print(cli)
           EOF
           )

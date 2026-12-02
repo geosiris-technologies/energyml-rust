@@ -7,6 +7,9 @@
 # - a published pre-release vX.Y.Z-pre (made from dev, see docs/releasing.md): push
 #   `X.Y.Z-pre` and `dev`, never `X.Y` nor `latest`.
 #
+# The tag must equal the version of the energyml-cli crate (the product number, shared
+# with energyml-python and the energyml facade); a library release tag (`<crate>-vX.Y.Z`) builds no image.
+#
 # Nothing is pushed until the repository variable IMAGE_PUBLISH is 'true': until
 # then main, tags and manual runs only build and smoke-test, as a pull request does.
 #
@@ -32,6 +35,8 @@ permissions:
 
 jobs:
   build:
+    # A GitHub release of one library (`<crate>-vX.Y.Z`) is not the product's: no image.
+    if: github.event_name != 'release' || startsWith(github.ref_name, 'v') || startsWith(github.ref_name, 'energyml-cli-v')
     strategy:
       fail-fast: false
       matrix:
@@ -67,9 +72,10 @@ jobs:
           # publish one version under the name of another. crates.io and PyPI refuse it; so here.
           crate=$(python3 - <<'EOF'
           import tomllib
-          cli = tomllib.load(open("crates/energyml-cli/Cargo.toml", "rb"))["package"]["version"]
-          if isinstance(cli, dict):
-              cli = tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"]
+          # Every crate carries its own literal version; there is no workspace version.
+          cli = tomllib.load(open("crates/energyml-cli/Cargo.toml", "rb"))["package"].get("version")
+          if not isinstance(cli, str):
+              raise SystemExit("energyml-cli has no explicit version in its Cargo.toml")
           print(cli)
           EOF
           )

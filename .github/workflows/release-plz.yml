@@ -6,10 +6,14 @@ name: release-plz
 #    nothing.
 #  - a published GitHub release (event `release: published`): publish to crates.io
 #    every crate whose version is not there yet, and tag each one `<crate>-vX.Y.Z`.
-#    A final release `vX.Y.Z` is made on main; a pre-release `vX.Y.Z-alpha.N`, marked
-#    as a pre-release, on dev (its version is set by hand there, see
-#    docs/releasing.md). release-cli.yml, docker.yml and python.yml listen for the
-#    same release and attach the CLI archives, push the image and publish the wheels.
+#    Every crate has its own version. The product release `vX.Y.Z` must equal the
+#    version of energyml-cli (shared with energyml-python and energyml); it is made
+#    on main, or a pre-release `vX.Y.Z-alpha.N` marked as such on dev (see
+#    docs/releasing.md). A library release `<crate>-vX.Y.Z` names that crate's
+#    version. release-cli.yml, docker.yml and python.yml listen for the product
+#    release and attach the CLI archives, push the image and publish the wheels;
+#    a library release is not a product release, and their version check fails on
+#    it (a red run, nothing built or pushed).
 # Publication uses crates.io trusted publishing (OIDC): no token is stored. The
 # publish job runs in the `crates-io` environment, which crates.io checks (each
 # crate's trusted publisher names it).
@@ -82,8 +86,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      # A GitHub release publishes what its tag names: `vX.Y.Z` (the workspace version)
-      # or `<crate>-vX.Y.Z`. A final release comes from the history of main; a release
+      # A GitHub release publishes what its tag names: `vX.Y.Z` (the version of
+      # energyml-cli, the product) or `<crate>-vX.Y.Z` (that crate's version). A final release comes from the history of main; a release
       # marked as a pre-release from main or dev. Anything else is refused before a
       # single crate leaves.
       - name: Check the release
@@ -105,14 +109,21 @@ jobs:
             echo "::error::release $TAG: its commit is not on $branches (a release from dev must be marked as a pre-release)"
             exit 1
           fi
-          cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.publish != []) | "v\(.version)", "\(.name)-v\(.version)"' \
-            | sort -u > versions.txt
-          if ! grep -qxF "$TAG" versions.txt; then
-            echo "::error::release $TAG names no version of the manifests (expected v<workspace version> or <crate>-v<version>)"
+          # `vX.Y.Z` is the product release and must be the version of energyml-cli;
+          # `<crate>-vX.Y.Z` is a library release and must be that crate's version.
+          cargo metadata --no-deps --format-version 1 > metadata.json
+          cli=$(jq -r '.packages[] | select(.name == "energyml-cli") | .version' metadata.json)
+          if [ -z "$cli" ]; then
+            echo "::error::energyml-cli version not read from the manifests"
             exit 1
           fi
-          rm versions.txt
+          jq -r '.packages[] | select(.publish != []) | "\(.name)-v\(.version)"' metadata.json > versions.txt
+          echo "v$cli" >> versions.txt
+          if ! grep -qxF "$TAG" versions.txt; then
+            echo "::error::release $TAG names no version of the manifests (expected v$cli, the energyml-cli version, or <crate>-v<version>)"
+            exit 1
+          fi
+          rm versions.txt metadata.json
       - id: rp
         uses: release-plz/action@v0.5
         with:
