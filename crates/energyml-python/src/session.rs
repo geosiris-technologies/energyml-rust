@@ -1447,6 +1447,39 @@ impl Package {
         with_properties: bool,
         metadata: Option<&str>,
     ) -> Result<Vec<u8>, String> {
+        self.export_with(uris, format, placement, with_properties, metadata, None, false)
+    }
+
+    /// [`Package::export`] with the two switches the exporter registry has and
+    /// the plain call does not.
+    ///
+    /// `time_equivalence` is metres per second of vertical travel time. It lifts
+    /// the refusal of an object whose CRS counts z in time, and the exporter
+    /// writes the `vertical_axis` note beside the geometry: it is an
+    /// equivalence, not a depth, and the file says so. A value that is not a
+    /// finite positive number is refused here, before a package is walked.
+    ///
+    /// `native_crs` writes the placed coordinates as stored, reprojecting
+    /// nothing. It does **not** lift the time refusal by itself: an object in
+    /// time needs `time_equivalence` as well, in native mode as anywhere else.
+    #[allow(clippy::too_many_arguments)]
+    pub fn export_with(
+        &self,
+        uris: &[String],
+        format: &str,
+        placement: Option<&str>,
+        with_properties: bool,
+        metadata: Option<&str>,
+        time_equivalence: Option<f64>,
+        native_crs: bool,
+    ) -> Result<Vec<u8>, String> {
+        if let Some(value) = time_equivalence
+            && !(value.is_finite() && value > 0.0)
+        {
+            return Err(format!(
+                "time_equivalence is metres per second and must be a finite number above zero, not {value}"
+            ));
+        }
         let exporters = energyml_export::Exporters::builtin();
         let exporter = exporters.get(format).map_err(|why| format!("{why}"))?;
         // **The geodesy, built whether or not anybody asks.** RFC 7946 makes
@@ -1458,6 +1491,12 @@ impl Package {
         let mut options = energyml_export::Options::new().with_reprojector(&backend);
         if let Some(name) = placement {
             options = options.with_placement(Placement::parse(name)?);
+        }
+        if let Some(per_second) = time_equivalence {
+            options = options.with_time_equivalence(per_second);
+        }
+        if native_crs {
+            options = options.with_native_crs();
         }
         // Parsed before anything is read, so a spec with a typo in it fails
         // where the typo is rather than after a package has been walked.

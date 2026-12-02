@@ -10,6 +10,8 @@
         values, problems = properties_of(pkg, one.uri)
         obj = export_of(pkg, [one.uri], "obj")      # the bytes, for a file or a response
         rich = export_of(pkg, [one.uri], "geojson", metadata=standard_metadata())
+        seismic = export_of(pkg, [one.uri], "geojson", time_equivalence=2000.0)  # z in time
+        own = export_of(pkg, [one.uri], "geojson", native_crs=True)  # coordinates as stored
 
 **Not a second copy of `energyml.resqml`.** An object crosses as a dictionary
 and always will; what lives here are the operations *on* RESQML - the ones a
