@@ -1009,6 +1009,16 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             crate::well::frame,
             Some(stated_node_count)
         ),
+        // A marker frame extends the frame (RESQML 2.0.1 and the 2.2 draft;
+        // final 2.2 replaced it by WITSML `WellboreMarker`): the same
+        // `NodeMd` on the same `Trajectory`, plus one `WellboreMarker` per
+        // node. The markers do not move a node, so the frame's reader and
+        // node count apply unchanged.
+        reader!(
+            "WellboreMarkerFrameRepresentation",
+            crate::well::frame,
+            Some(stated_node_count)
+        ),
         reader!("IjkGridRepresentation", crate::ijk::read),
         reader!(
             "WellboreTrajectoryRepresentation",
