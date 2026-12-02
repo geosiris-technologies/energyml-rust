@@ -10,6 +10,7 @@
 - [The command line](cli.md)
 - [Python](python.md)
 - [Creating objects](creating-objects.md)
+- [Importing interpretation exports](interpretation-exports.md)
 - [Editing a scene](scene-editing.md)
 - [Section view](section-view.md)
 - [Around the well](around-the-well.md)

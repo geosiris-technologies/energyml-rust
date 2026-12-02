@@ -256,6 +256,8 @@ made["notes"], made["invalid"], made["replaced"]
 
 **One door, nothing written per operation.** The about eighty-five operations of
 `energyml-build` - `crs`, `grid`, `seismic-horizon`,
+`seismic-horizons`, `well-markers`, `fault-sticks`, `fault-polygons` (see
+[Importing interpretation exports](interpretation-exports.md)),
 `wells-and-properties-from-table` and every one added later - are reached by
 name through these four functions: an operation declares what it takes and asks,
 and the library plans and writes it. It is the door `energyml create` opens on
