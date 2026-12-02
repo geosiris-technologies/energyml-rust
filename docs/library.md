@@ -46,7 +46,7 @@ schema version is therefore a Cargo feature of `energyml-schemas`, relayed by
 
 ```toml
 # RESQML 2.2 and the EML 2.3 it is built on. No 2.0.1, no WITSML, no PRODML.
-energyml = { version = "0.1", features = ["resqml22"] }
+energyml = { version = "0.4", features = ["resqml22"] }
 ```
 
 `eml20` … `eml23`, `resqml20` (the 2.0.1 crate), `resqml22`, `resqml22dev3`,

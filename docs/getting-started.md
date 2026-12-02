@@ -51,7 +51,7 @@ Every option of every command is in the generated
 ```toml
 [dependencies]
 # Lutetia is RESQML 2.2, EML 2.3, WITSML 2.1 and PRODML 2.x: name the versions you read, or "all".
-energyml = { version = "0.1", features = ["all"] }
+energyml = { version = "0.4", features = ["all"] }
 ```
 
 ```rust
