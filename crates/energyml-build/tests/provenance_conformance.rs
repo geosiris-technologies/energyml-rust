@@ -237,6 +237,14 @@ const NOT_FED: &[(&str, &str)] = &[
         "well-logs",
         "needs where the ground is: a surface or a datum height",
     ),
+    (
+        "fault-sticks",
+        "needs a fixed-column file of sticks and its layout (`columns`), which the generic feeder cannot invent",
+    ),
+    (
+        "fault-polygons",
+        "needs an OpenWorks polygon export whose header declares its fields, which the generic feeder cannot invent",
+    ),
 ];
 
 /// A value for a required setting, of the shape its need expects - or `None`
@@ -310,6 +318,12 @@ fn answer(slot: &Slot) -> Option<Value> {
 /// samples on a 10 m lattice are the least `energyml_analysis::seismic_lattice`
 /// accepts as one.
 fn seismic_horizon_pieces() -> Pieces {
+    seismic_pieces("file")
+}
+
+/// The same export, in the slot `slot`: `seismic-horizons` takes its files in
+/// `files`.
+fn seismic_pieces(slot: &str) -> Pieces {
     let text = "# Source cartographic system name: ED50_UTM31N_P23031_T1133
                 #   Default delimiter:\",\"
                 #     local delimiter:\",\"
@@ -330,13 +344,46 @@ TIME
                 101,21,431974.0,6348576.0,2391.5
 ";
     Pieces::empty().with(
-        "file",
+        slot,
         Source::Document {
             name: "horizon.dat".to_string(),
             content_type: None,
             bytes: text.as_bytes().to_vec(),
         },
     )
+}
+
+/// A ruled table of one pick and the template of its three columns: the
+/// least `well-markers` reads - a well name, a surface, a measured depth.
+fn well_markers_pieces() -> Pieces {
+    let line = |cells: [&str; 3]| format!("  {:<10} {:<12} {:<7}", cells[0], cells[1], cells[2]);
+    let table = [
+        "Well W-1".to_string(),
+        line(["Well name", "Surface name", "MD"]),
+        format!("  {} {} {}", "-".repeat(10), "-".repeat(12), "-".repeat(7)),
+        line(["W-1", "TOP-A", "1000.0"]),
+    ]
+    .join(
+        "
+",
+    );
+    let kind = |uuid: &str| format!("namespace:reference-data--PropertyType:{uuid}:");
+    let template = json!([
+        { "ColumnName": "Well name", "ValueType": "string",
+          "PropertyType": { "PropertyTypeID": kind("348c9a4d-e3e4-4beb-8456-f07a46660de1") } },
+        { "ColumnName": "Surface name", "ValueType": "string" },
+        { "ColumnName": "MD", "ValueType": "number",
+          "PropertyType": { "PropertyTypeID": kind("c48c65d4-9680-4d10-903c-a1b2e30f66b5") },
+          "UnitOfMeasureID": "namespace:reference-data--UnitOfMeasure:m:" },
+    ]);
+    let document = |name: &str, text: String| Source::Document {
+        name: name.to_string(),
+        content_type: None,
+        bytes: text.into_bytes(),
+    };
+    Pieces::empty()
+        .with("table", document("picks.dat", table))
+        .with("template", document("template.json", template.to_string()))
 }
 
 /// What the generic feeder makes of an operation: the bag of its inputs and an
@@ -351,12 +398,18 @@ fn fed(registry: &Registry, name: &str) -> (Pieces, Choices) {
         // The generic feeder would make a file of placeholder text, which is
         // not an export: the operation reads the header, so it is given one.
         seismic_horizon_pieces()
+    } else if name == "seismic-horizons" {
+        seismic_pieces("files")
+    } else if name == "well-markers" {
+        // A table and its template are read for their content, which the
+        // generic feeder's placeholder text is not.
+        well_markers_pieces()
     } else {
         bag_for(&operation.takes())
     };
     let slots = operation.needs(&pieces);
     let mut choices = Choices::new();
-    if name == "seismic-horizon" {
+    if name == "seismic-horizon" || name == "seismic-horizons" {
         // The unit of z is never assumed, not even for a TIME export, so it is
         // not suggested either: it is the one answer the operation needs.
         choices = choices.set("zUom", "ms");

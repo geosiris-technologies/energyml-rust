@@ -85,6 +85,25 @@ pub struct Column {
     /// the convention for logs - and without knowing it, it is read as a
     /// measure. A depth of −999.25 m in a perfectly valid package.
     pub absent: Option<String>,
+    /// `RelationshipTargetKind` - the kind of the records whose ids the column
+    /// holds, as the template writes it (`osdu:wks:master-data--Wellbore:`).
+    ///
+    /// What makes a column of text a column of **links**: a well named by the
+    /// record id of its `Wellbore` is no name to match, it is the record. Left
+    /// as written (version and trailing colon included); [`kind_entity`] is how
+    /// two spellings are compared.
+    ///
+    /// TODO(verify): read from the column entry itself, as the field of
+    /// `AbstractReferencePropertyType` the design names; a template that nests
+    /// it elsewhere reads as `None`, and the column is then an ordinary one.
+    pub relationship_target_kind: Option<String>,
+}
+
+/// The entity a record kind names, without its authority, scope or version:
+/// `osdu:wks:master-data--Wellbore:1.0.0` and `osdu:wks:master-data--Wellbore:`
+/// are both `master-data--Wellbore`. The first segment holding `--`, or `None`.
+pub fn kind_entity(kind: &str) -> Option<&str> {
+    kind.split(':').map(str::trim).find(|part| part.contains("--"))
 }
 
 /// What a cell carries.
@@ -144,6 +163,39 @@ impl Template {
         self.columns
             .iter()
             .find(|c| c.name.trim().to_ascii_lowercase() == wanted)
+    }
+
+    /// The column whose values are the ids of records of this kind - its
+    /// `RelationshipTargetKind` names the same entity - if there is only one.
+    ///
+    /// Same contract as [`Template::for_kind`]: two such columns are an error,
+    /// since which one holds the link is the caller's to say.
+    pub fn for_target_kind(&self, kind: &str) -> Result<Option<&Column>, String> {
+        let Some(wanted) = kind_entity(kind) else {
+            return Ok(None);
+        };
+        let found: Vec<&Column> = self
+            .columns
+            .iter()
+            .filter(|c| {
+                c.relationship_target_kind
+                    .as_deref()
+                    .and_then(kind_entity)
+                    .is_some_and(|entity| entity.eq_ignore_ascii_case(wanted))
+            })
+            .collect();
+        match found.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one)),
+            many => Err(format!(
+                "{} columns are declared as links to `{wanted}` records: {}",
+                many.len(),
+                many.iter()
+                    .map(|c| format!("`{}`", c.name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
     }
 
     /// The column declared for this property kind, if there is only one.
@@ -443,6 +495,12 @@ fn column(entry: &Value, at: usize, notes: &mut Vec<String>) -> Result<Column, R
         quantity,
         facets,
         absent,
+        relationship_target_kind: entry
+            .get("RelationshipTargetKind")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         notes: mine,
     })
 }
@@ -484,6 +542,10 @@ fn compact_column(entry: &Value, at: usize) -> Result<Column, Refused> {
             })
             .unwrap_or_default(),
         absent: entry.get("absent").and_then(Value::as_str).map(str::to_string),
+        relationship_target_kind: entry
+            .get("relationshipTargetKind")
+            .and_then(Value::as_str)
+            .map(str::to_string),
         notes: entry
             .get("notes")
             .and_then(Value::as_array)

@@ -46,11 +46,14 @@
 
 use serde_json::{Value, json};
 
-use energyml_analysis::seismic_lattice::Lattice;
+use energyml_analysis::seismic_lattice::{Axis, Lattice};
 
+use crate::declare::ObjectIn;
 use crate::operation::{Context, Dataset, Made, NewObject, Note, Numbers, Refusal};
+use crate::pieces::Ref;
 
-use super::support;
+use super::support::{self, Frame};
+use super::written::FrameParams;
 
 /// The survey's objects.
 pub(crate) struct SurveyWritten {
@@ -103,10 +106,10 @@ fn reference(uuid: &str, qualified_type: &str, title: &str) -> Value {
     })
 }
 
-/// A lattice of fewer than two nodes along an axis is no grid, and a z that
-/// does not fill the lattice is not its heights: both refused by name before
-/// anything is written.
-fn check(lattice: &Lattice) -> Result<(), Refusal> {
+/// A lattice of fewer than two nodes along an axis is no grid: refused by name
+/// before anything is written. A survey needs no more than this - it carries
+/// no height of its own.
+fn check_axes(lattice: &Lattice) -> Result<(), Refusal> {
     let (nj, ni) = (lattice.inline.count, lattice.crossline.count);
     if ni < 2 || nj < 2 {
         return Err(Refusal::on(
@@ -114,6 +117,14 @@ fn check(lattice: &Lattice) -> Result<(), Refusal> {
             format!("a grid needs at least 2 nodes along each axis - {nj} inline x {ni} crossline given"),
         ));
     }
+    Ok(())
+}
+
+/// [`check_axes`], and a z that must fill the lattice to be its heights: a
+/// horizon is refused by name before anything is written.
+fn check(lattice: &Lattice) -> Result<(), Refusal> {
+    check_axes(lattice)?;
+    let (nj, ni) = (lattice.inline.count, lattice.crossline.count);
     if lattice.z.len() != nj * ni {
         return Err(Refusal::on(
             "lattice",
@@ -195,7 +206,7 @@ pub(crate) fn survey(
     cx: &Context<'_>,
     rank: &mut usize,
 ) -> Result<SurveyWritten, Refusal> {
-    check(lattice)?;
+    check_axes(lattice)?;
     let (nj, ni) = (lattice.inline.count, lattice.crossline.count);
     // Slow axis (inline) first, as `grid` orders its dimensions.
     let slow = dimension("inline", lattice.inline_step, nj)?;
@@ -301,16 +312,43 @@ pub(crate) fn survey(
     })
 }
 
+/// Where a horizon sits among the nodes of the survey grid it is laid on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Placement {
+    /// The ranks, on the survey's inline axis then its crossline axis, of the
+    /// horizon's first node.
+    pub start: [usize; 2],
+    /// How many survey nodes lie between two nodes of the horizon, per axis.
+    pub step: [usize; 2],
+    /// The survey's extents: its inline count, then its crossline count.
+    pub extent: [usize; 2],
+}
+
+/// A survey and the place a horizon takes on it.
+pub(crate) struct OnSurvey<'a> {
+    /// The survey's lattice - its geometry, no heights.
+    pub survey: &'a Lattice,
+    /// Where the horizon's nodes are on it.
+    pub at: Placement,
+}
+
 /// **A horizon**: a grid whose points are the survey's nodes with the
 /// lattice's z, and the feature and interpretation it represents unless an
-/// `interpretation` is named.
+/// `interpretation` is named. With `on` absent it covers every node of the
+/// survey; with `on`, the survey's nodes from `on.at.start`, every `on.at.step`.
 ///
 /// `survey_grid` is the reference [`survey`] returned (or one of the package),
 /// `file` the external HDF5 file the z values go to.
+///
+/// What the selection states is what the reader applies
+/// (`energyml_geometry::derived::indices_on`): `StartValue` is the flattened
+/// start, `iStart + ni * jStart` in the survey's own extents, and each axis
+/// steps along *its* axis of the survey, whatever the survey's extents.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn horizon(
+pub(crate) fn horizon_on(
     title: &str,
     lattice: &Lattice,
+    on: Option<&OnSurvey<'_>>,
     survey_grid: &Value,
     crs: &Value,
     interpretation: Option<&Value>,
@@ -370,12 +408,21 @@ pub(crate) fn horizon(
     let path = format!("/resqml22/{uuid}/z");
     let (nj_i, ni_i) = (nj as i64, ni as i64);
 
-    // Every node of the survey, slow axis first: start 0, a step of 1 along
-    // each axis, `count - 1` increments (an axis selects `Count + 1` nodes).
-    let axis = |count: usize| {
+    // Slow axis first. On the whole survey: start 0 and a step of 1 along each
+    // axis; on a part of it, the flattened start of the first node and the
+    // steps the placement measured. `count - 1` increments (an axis selects
+    // `Count + 1` nodes).
+    let (start, steps) = match on {
+        Some(on) => (
+            (on.at.start[0] * on.at.extent[1] + on.at.start[1]) as i64,
+            [on.at.step[0] as i64, on.at.step[1] as i64],
+        ),
+        None => (0, [1, 1]),
+    };
+    let axis = |count: usize, step: i64| {
         json!({
             "$type": "eml23.IntegerConstantArray",
-            "Value": 1,
+            "Value": step,
             "Count": count - 1,
         })
     };
@@ -397,8 +444,8 @@ pub(crate) fn horizon(
                     "$type": "resqml22.Point3dFromRepresentationLatticeArray",
                     "NodeIndicesOnSupportingRepresentation": {
                         "$type": "eml23.IntegerLatticeArray",
-                        "StartValue": 0,
-                        "Offset": [axis(nj), axis(ni)],
+                        "StartValue": start,
+                        "Offset": [axis(nj, steps[0]), axis(ni, steps[1])],
                     },
                     "SupportingRepresentation": survey_grid,
                 },
@@ -417,11 +464,19 @@ pub(crate) fn horizon(
         json: object,
     });
 
-    // The computed shape: the survey's fitted node positions with this z.
+    // The computed shape: the survey's fitted node positions with this z. On a
+    // part of a survey these are the survey's own nodes, the ones a reader of
+    // the written grid finds.
     let points: Vec<[f64; 3]> = (0..nj)
         .flat_map(|j| (0..ni).map(move |i| (j, i)))
         .map(|(j, i)| {
-            let [x, y] = lattice.position(j, i);
+            let [x, y] = match on {
+                Some(on) => on.survey.position(
+                    on.at.start[0] + j * on.at.step[0],
+                    on.at.start[1] + i * on.at.step[1],
+                ),
+                None => lattice.position(j, i),
+            };
             [x, y, lattice.z[j * ni + i]]
         })
         .collect();
@@ -466,5 +521,486 @@ pub(crate) fn horizon(
         }],
         shape,
         says,
+    })
+}
+
+// ------------------------------------------------- horizons sharing a survey
+
+/// Greatest common divisor, zero being the identity.
+fn gcd(a: i64, b: i64) -> i64 {
+    if b == 0 { a.abs() } else { gcd(b, a % b) }
+}
+
+/// One axis of a lattice: the inline one, or the crossline one.
+fn axis_of(lattice: &Lattice, inline: bool) -> &Axis {
+    if inline {
+        &lattice.inline
+    } else {
+        &lattice.crossline
+    }
+}
+
+/// Where a lattice puts the node numbered `inline`, `crossline` - beyond its
+/// own nodes too: the affine map the samples were fitted to is extended, which
+/// is what two numberings are compared by.
+pub(crate) fn position_at(lattice: &Lattice, inline: i64, crossline: i64) -> [f64; 2] {
+    let u = (inline - lattice.inline.first) as f64 / lattice.inline.increment as f64;
+    let v = (crossline - lattice.crossline.first) as f64 / lattice.crossline.increment as f64;
+    [
+        lattice.origin[0] + u * lattice.inline_step[0] + v * lattice.crossline_step[0],
+        lattice.origin[1] + u * lattice.inline_step[1] + v * lattice.crossline_step[1],
+    ]
+}
+
+/// How far apart two lattices put the same indices, at worst.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Gap {
+    /// The distance, in the unit of the plane of the frame.
+    pub distance: f64,
+    /// The inline number where it is measured.
+    pub inline: i64,
+    /// The crossline number where it is measured.
+    pub crossline: i64,
+}
+
+/// The worst distance, over the four corners of the box both lattices cover,
+/// between the positions they give one pair of indices. Zero when the two
+/// are one application of the indices to x, y.
+pub(crate) fn gap(a: &Lattice, b: &Lattice) -> Gap {
+    let inlines = [
+        a.inline.first.min(b.inline.first),
+        a.inline.last().max(b.inline.last()),
+    ];
+    let crosslines = [
+        a.crossline.first.min(b.crossline.first),
+        a.crossline.last().max(b.crossline.last()),
+    ];
+    let mut worst = Gap {
+        distance: 0.0,
+        inline: inlines[0],
+        crossline: crosslines[0],
+    };
+    for inline in inlines {
+        for crossline in crosslines {
+            let (p, q) = (
+                position_at(a, inline, crossline),
+                position_at(b, inline, crossline),
+            );
+            let distance = (p[0] - q[0]).hypot(p[1] - q[1]);
+            if distance > worst.distance {
+                worst = Gap {
+                    distance,
+                    inline,
+                    crossline,
+                };
+            }
+        }
+    }
+    worst
+}
+
+/// The survey lattice that holds every one of these lattices' nodes: the union
+/// of their index boxes, on the finest numbering that has all their nodes.
+///
+/// The positions are the **first** lattice's - the caller has measured, with
+/// [`gap`], that the others agree to its tolerance. No height: a survey
+/// carries none.
+pub(crate) fn union(members: &[&Lattice]) -> Lattice {
+    let reference = members[0];
+    let mut axes = [reference.inline, reference.crossline];
+    for (at, inline) in [true, false].into_iter().enumerate() {
+        let base = axis_of(reference, inline);
+        let (mut increment, mut first, mut last) = (0i64, base.first, base.last());
+        for member in members {
+            let axis = axis_of(member, inline);
+            // Every node of every member is a node of the union: the step
+            // divides each member's step and the distance between firsts.
+            increment = gcd(increment, axis.increment);
+            increment = gcd(increment, axis.first - base.first);
+            first = first.min(axis.first);
+            last = last.max(axis.last());
+        }
+        axes[at] = Axis {
+            first,
+            increment,
+            count: ((last - first) / increment) as usize + 1,
+        };
+    }
+    let per_index = |step: [f64; 2], increment: i64| [step[0] / increment as f64, step[1] / increment as f64];
+    let a = per_index(reference.inline_step, reference.inline.increment);
+    let b = per_index(reference.crossline_step, reference.crossline.increment);
+    let inline_step = [a[0] * axes[0].increment as f64, a[1] * axes[0].increment as f64];
+    let crossline_step = [b[0] * axes[1].increment as f64, b[1] * axes[1].increment as f64];
+    let norms = inline_step[0].hypot(inline_step[1]) * crossline_step[0].hypot(crossline_step[1]);
+    let cosine = (inline_step[0] * crossline_step[0] + inline_step[1] * crossline_step[1]) / norms;
+    Lattice {
+        inline: axes[0],
+        crossline: axes[1],
+        origin: position_at(reference, axes[0].first, axes[1].first),
+        inline_step,
+        crossline_step,
+        cosine,
+        max_residual: members.iter().map(|one| one.max_residual).fold(0.0, f64::max),
+        z: Vec::new(),
+        holes: 0,
+        valueless: 0,
+    }
+}
+
+/// Where a horizon's nodes are among a survey's, or why they are not there:
+/// the words say which numbers run outside which, for a refusal to carry.
+pub(crate) fn place(survey: &Lattice, horizon: &Lattice) -> Result<Placement, String> {
+    let mut start = [0usize; 2];
+    let mut step = [0usize; 2];
+    for (at, (name, inline)) in [("inline", true), ("crossline", false)].into_iter().enumerate() {
+        let (s, h) = (axis_of(survey, inline), axis_of(horizon, inline));
+        if h.first < s.first || h.last() > s.last() {
+            return Err(format!(
+                "its {name} numbers run from {} to {} and the survey's grid covers {} to {}",
+                h.first,
+                h.last(),
+                s.first,
+                s.last()
+            ));
+        }
+        if (h.first - s.first) % s.increment != 0 || h.increment % s.increment != 0 {
+            return Err(format!(
+                "its {name} numbers (from {}, every {}) are not nodes of the survey's (from {}, every {})",
+                h.first, h.increment, s.first, s.increment
+            ));
+        }
+        start[at] = ((h.first - s.first) / s.increment) as usize;
+        step[at] = (h.increment / s.increment) as usize;
+    }
+    Ok(Placement {
+        start,
+        step,
+        extent: [survey.inline.count, survey.crossline.count],
+    })
+}
+
+/// A survey the package already holds, read as far as a horizon needs.
+pub(crate) struct Existing {
+    /// The `SeismicLatticeFeature`.
+    pub feature: Ref,
+    /// The survey's grid - what the horizon is laid on.
+    pub grid: Ref,
+    /// The `LocalCrs` the grid names, as a reference.
+    pub crs: Value,
+    /// The grid's geometry: its axes, origin and steps - no height.
+    pub lattice: Lattice,
+}
+
+/// The objects of the package of one type: the suffix of the qualified type
+/// is the type, whatever the release.
+fn of_type<'a>(
+    inputs: &'a [ObjectIn],
+    suffix: &'a str,
+) -> impl Iterator<Item = (&'a Ref, &'a ObjectIn)> + 'a {
+    inputs.iter().filter_map(move |one| {
+        one.known
+            .reference
+            .as_ref()
+            .filter(|reference| reference.qualified_type.ends_with(suffix))
+            .map(|reference| (reference, one))
+    })
+}
+
+/// A number written as a JSON integer, or as a whole float.
+fn int_of(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|number| number.fract() == 0.0)
+            .map(|number| number as i64)
+    })
+}
+
+/// The axis an `IntegerLatticeArray` of labels numbers: its start, one
+/// constant offset, and `Count + 1` values.
+fn axis_from_labels(labels: &Value) -> Option<Axis> {
+    let first = int_of(&labels["StartValue"])?;
+    let offsets = labels["Offset"].as_array()?;
+    let [offset] = offsets.as_slice() else {
+        return None;
+    };
+    let increment = int_of(&offset["Value"])?;
+    let count = usize::try_from(int_of(&offset["Count"])?).ok()? + 1;
+    (increment > 0 && count >= 2).then_some(Axis {
+        first,
+        increment,
+        count,
+    })
+}
+
+/// The displacement a `Point3dLatticeDimension` makes from a node to the next:
+/// its direction scaled by its constant spacing.
+fn step_from_dimension(dimension: &Value, count: usize) -> Option<[f64; 2]> {
+    let spacing = &dimension["Spacing"];
+    if !spacing["$type"]
+        .as_str()
+        .is_none_or(|kind| kind.ends_with("FloatingPointConstantArray"))
+    {
+        return None;
+    }
+    if int_of(&spacing["Count"])? != count as i64 - 1 {
+        return None;
+    }
+    let length = spacing["Value"].as_f64()?;
+    let direction = &dimension["Direction"];
+    Some([
+        direction["Coordinate1"].as_f64()? * length,
+        direction["Coordinate2"].as_f64()? * length,
+    ])
+}
+
+/// **The survey of the package a horizon is laid on**, when the package holds
+/// one titled like the survey: its `SeismicLatticeFeature` (titled `title`, or
+/// `title - survey` as this crate titles the ones it writes), the generic
+/// interpretation of that feature and the grid that represents it.
+///
+/// `None` when the package holds no such feature. A feature found whose grid
+/// is missing, doubled or not a regular lattice is a **refusal**: writing a
+/// second survey of the same title beside it would be choosing for the user.
+/// The `Known::json` of each object is what is read.
+pub(crate) fn existing_survey(title: &str, inputs: &[ObjectIn]) -> Result<Option<Existing>, Refusal> {
+    let title = title.trim();
+    let own = format!("{title} - survey");
+    let features: Vec<(&Ref, &ObjectIn)> = of_type(inputs, "SeismicLatticeFeature")
+        .filter(|(reference, _)| reference.title.trim() == title || reference.title.trim() == own)
+        .collect();
+    let (feature, feature_in) = match features.as_slice() {
+        [] => return Ok(None),
+        [one] => *one,
+        many => {
+            return Err(Refusal::on(
+                "existing",
+                format!(
+                    "the package holds {} seismic lattice features titled `{title}` ({}): which one the horizons are laid on is not for this operation to choose",
+                    many.len(),
+                    many.iter()
+                        .map(|(reference, _)| reference.uri())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
+    };
+    let named = |value: &Value, uuid: &str| {
+        value["Uuid"]
+            .as_str()
+            .is_some_and(|found| found.eq_ignore_ascii_case(uuid))
+    };
+    let interpretations: Vec<&Ref> = of_type(inputs, "GenericFeatureInterpretation")
+        .filter(|(_, one)| {
+            one.known
+                .json
+                .as_ref()
+                .is_some_and(|json| named(&json["InterpretedFeature"], &feature.uuid))
+        })
+        .map(|(reference, _)| reference)
+        .collect();
+    let grids: Vec<(&Ref, &ObjectIn)> = of_type(inputs, "Grid2dRepresentation")
+        .filter(|(_, one)| {
+            one.known.json.as_ref().is_some_and(|json| {
+                interpretations
+                    .iter()
+                    .any(|interpretation| named(&json["RepresentedObject"], &interpretation.uuid))
+            })
+        })
+        .collect();
+    let unreadable = |what: &str| {
+        Refusal::on(
+            "existing",
+            format!(
+                "the survey `{}` of the package cannot be used as it is: {what}",
+                feature.title
+            ),
+        )
+    };
+    let (grid, grid_in) = match grids.as_slice() {
+        [one] => *one,
+        [] => {
+            return Err(unreadable(
+                "no grid of the package represents it through a generic interpretation - a survey is its feature, that interpretation and its grid",
+            ));
+        }
+        many => {
+            return Err(unreadable(&format!(
+                "{} grids represent it ({}), and which one the horizons are laid on is not for this operation to choose",
+                many.len(),
+                many.iter()
+                    .map(|(reference, _)| reference.uri())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+    };
+
+    // TODO(verify): the JSON the package gives back for these objects is read
+    // here with the field names this crate writes them under (`InlineLabels`,
+    // `Geometry/Points/Dimension`...), on the assumption that the workspace
+    // encoding is the same both ways.
+    let feature_json = feature_in
+        .known
+        .json
+        .as_ref()
+        .ok_or_else(|| unreadable("its object was not read from the package"))?;
+    let inline = axis_from_labels(&feature_json["InlineLabels"])
+        .ok_or_else(|| unreadable("its inline labels are not one regular numbering"))?;
+    let crossline = axis_from_labels(&feature_json["CrosslineLabels"])
+        .ok_or_else(|| unreadable("its crossline labels are not one regular numbering"))?;
+    let grid_json = grid_in
+        .known
+        .json
+        .as_ref()
+        .ok_or_else(|| unreadable("its grid was not read from the package"))?;
+    let geometry = &grid_json["Geometry"];
+    let points = &geometry["Points"];
+    if !points["$type"]
+        .as_str()
+        .is_none_or(|kind| kind.ends_with("Point3dLatticeArray"))
+    {
+        return Err(unreadable("its grid is not laid out as a point lattice"));
+    }
+    let dimensions = points["Dimension"]
+        .as_array()
+        .filter(|dimensions| dimensions.len() == 2)
+        .ok_or_else(|| unreadable("its grid does not have two lattice dimensions"))?;
+    // The slow axis (the inline one) comes first, as this crate writes them.
+    let inline_step = step_from_dimension(&dimensions[0], inline.count)
+        .ok_or_else(|| unreadable("its inline dimension is not a direction with a constant spacing"))?;
+    let crossline_step = step_from_dimension(&dimensions[1], crossline.count)
+        .ok_or_else(|| unreadable("its crossline dimension is not a direction with a constant spacing"))?;
+    let origin = [
+        points["Origin"]["Coordinate1"]
+            .as_f64()
+            .ok_or_else(|| unreadable("its grid has no origin"))?,
+        points["Origin"]["Coordinate2"]
+            .as_f64()
+            .ok_or_else(|| unreadable("its grid has no origin"))?,
+    ];
+    if int_of(&grid_json["SlowestAxisCount"]) != Some(inline.count as i64)
+        || int_of(&grid_json["FastestAxisCount"]) != Some(crossline.count as i64)
+    {
+        return Err(unreadable(
+            "its grid does not have as many nodes as its inline and crossline labels number",
+        ));
+    }
+    let crs = geometry["LocalCrs"].clone();
+    if !crs["Uuid"].is_string() {
+        return Err(unreadable("its grid names no coordinate system"));
+    }
+    let norms = inline_step[0].hypot(inline_step[1]) * crossline_step[0].hypot(crossline_step[1]);
+    if !(norms.is_finite() && norms > 0.0) {
+        return Err(unreadable("its steps are not distances"));
+    }
+    let cosine = (inline_step[0] * crossline_step[0] + inline_step[1] * crossline_step[1]) / norms;
+    Ok(Some(Existing {
+        feature: feature.clone(),
+        grid: grid.clone(),
+        crs,
+        lattice: Lattice {
+            inline,
+            crossline,
+            origin,
+            inline_step,
+            crossline_step,
+            cosine,
+            max_residual: 0.0,
+            z: Vec::new(),
+            holes: 0,
+            valueless: 0,
+        },
+    }))
+}
+
+/// **Where a horizon sits on a survey of the package**, once the two are known
+/// to be one application of the indices to x, y.
+///
+/// Two refusals, both naming `who`: the horizon puts the indices somewhere
+/// else than the survey does (the distance measured, and where), or it does
+/// not fit the survey's grid (its numbers against the grid's). Neither
+/// changes the survey: modifying an object of the package silently is not
+/// done here.
+///
+/// For later: a horizon that overflows could be written with a **new version
+/// of the survey's grid**, wide enough for both - not done, since it rewrites
+/// an object other horizons already name.
+pub(crate) fn laid_on(
+    existing: &Existing,
+    horizon: &Lattice,
+    who: &str,
+    tolerance: f64,
+) -> Result<Placement, Refusal> {
+    let measured = gap(&existing.lattice, horizon);
+    if measured.distance > tolerance {
+        return Err(Refusal::on(
+            "existing",
+            format!(
+                "{who} does not put the indices where the survey `{}` of the package does: at inline {}, crossline {} the two are {:.3} apart, and the tolerance is {tolerance} - a survey of the same title with another numbering is not reused, and not overwritten",
+                existing.feature.title, measured.inline, measured.crossline, measured.distance
+            ),
+        ));
+    }
+    place(&existing.lattice, horizon).map_err(|why| {
+        Refusal::on(
+            "existing",
+            format!(
+                "{who} does not fit the grid `{}` of the package: {why} - the survey is not modified",
+                existing.grid.title
+            ),
+        )
+    })
+}
+
+/// **The frame of a horizon laid on a survey of the package**: the system the
+/// survey's grid names, and no object to create. A `crs` that names another
+/// system is refused - the horizon would be written in a frame its survey is
+/// not in; a `sourceEpsg` is not needed and is said to be unused.
+pub(crate) fn reused_frame(
+    existing: &Existing,
+    params: &FrameParams,
+    says: &mut Vec<Note>,
+) -> Result<Frame, Refusal> {
+    let uuid = existing.crs["Uuid"].as_str().unwrap_or_default();
+    if let Some(given) = params.crs.as_ref().map(|crs| &crs.0) {
+        let named = match given {
+            Value::Object(_) => given["Uuid"].as_str(),
+            Value::String(text) => Some(text.as_str()),
+            _ => None,
+        };
+        if let Some(named) = named
+            && !named.eq_ignore_ascii_case(uuid)
+        {
+            return Err(Refusal::on(
+                "crs",
+                format!(
+                    "`crs` is {named}, and the survey `{}` of the package is in {uuid}: a horizon is written in the frame of the survey it is laid on",
+                    existing.feature.title
+                ),
+            ));
+        }
+    }
+    if params.source_epsg.is_some() {
+        says.push(Note {
+            key: "frame-from-survey",
+            detail: format!(
+                "the horizon is laid on the survey `{}` of the package and takes its frame ({uuid}): `sourceEpsg` creates nothing here",
+                existing.feature.title
+            ),
+        });
+    }
+    Ok(Frame {
+        crs: existing.crs.clone(),
+        objects: Vec::new(),
+        place: None,
+        parameters: Vec::new(),
+        vertical: None,
+        blocked: None,
+        // TODO(verify): the kind of a frame of the package is read where the
+        // package is, and no horizon writer uses it.
+        kind: None,
+        says: Vec::new(),
     })
 }

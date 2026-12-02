@@ -57,7 +57,7 @@ use energyml_domain::provenance::Parameter;
 use energyml_geometry::geometry::Topology;
 
 use crate::crs::{Axis, FrameKind, Local, Target, Vertical};
-use crate::declare::{Choice, Inputs, Params, Suggestions};
+use crate::declare::{Choice, Inputs, ObjectIn, Params, Suggestions};
 use crate::openworks::{self, Header, Record};
 use crate::operation::{
     About, ActivityDraft, Category, Context, Dataset, Dropped, Need, NewObject, Note, Numbers, Operation,
@@ -129,6 +129,12 @@ pub struct SeismicHorizonInputs {
     pub file: Document,
     /// the OSDU column template of the file (a ColumnBasedTableTemplate or a File.TabularData, as JSON) - it says which column is x, y and z, in which unit, and how the table is read; name it `template=`
     pub template: Option<Document>,
+    /// the seismic lattice features, their generic interpretations and the grids of the package: a survey of the survey's title found here, whose grid maps the indices to x, y as the samples do, is reused - the horizon is laid on its grid and no survey is written; a horizon that runs outside that grid is refused
+    #[input(
+        types = "resqml22.SeismicLatticeFeature, resqml22.GenericFeatureInterpretation, resqml22.Grid2dRepresentation",
+        every
+    )]
+    pub existing: Vec<ObjectIn>,
 }
 
 /// The property kind of an x coordinate.
@@ -215,39 +221,7 @@ impl Operation for SeismicHorizon {
         if let Some(name) = read.value("surveyName").map(str::trim).filter(|n| !n.is_empty()) {
             slots.set("surveyTitle", json!(name));
         }
-        // The code the export names its source system by. A convention seen in
-        // the exports this was written against, not a documented one:
-        // TODO(verify) that `_P<code>` (ended by `_` or by the end of the name) is the EPSG code in every OpenWorks
-        // system name. It is proposed, never applied silently.
-        let epsg = read
-            .header
-            .source_system
-            .as_deref()
-            .and_then(epsg_in)
-            .filter(|code| crate::crs::is_geographic(*code) != Some(true));
-        let Some(epsg) = epsg else {
-            return;
-        };
-        let depth = read
-            .stated_domain()
-            .is_some_and(|(_, word)| word.eq_ignore_ascii_case("depth"));
-        let unit = unit_hint(bag).unwrap_or_else(|| "ms".to_string());
-        let axis = if depth { Axis::Depth } else { Axis::Time(unit) };
-        let known: Vec<Known> = bag.objects().map(|(_, known)| known.clone()).collect();
-        let fitting = crate::crs::compatible_frames_on(&known, epsg, &axis)
-            .into_iter()
-            .find_map(|one| one.reference.clone());
-        match fitting {
-            // A frame of the package, when one counts the way the horizon does:
-            // the two ways to give a frame exclude each other, so only one is
-            // proposed.
-            Some(reference) => slots.inferred("crs", reference.dor(), reference),
-            None => {
-                if let Some(slot) = slots.set("sourceEpsg", json!(epsg)) {
-                    slot.about = "the EPSG code the coordinates are in, when no `crs` of the package is named - proposed from the code `_P<code>` (ended by `_` or by the end of the name) in the export's source cartographic system name (a convention to verify); the frame is then created here, with a vertical axis counting the horizon's domain";
-                }
-            }
-        }
+        suggest_frame(bag, slots, &read);
     }
 
     fn plan(
@@ -256,7 +230,7 @@ impl Operation for SeismicHorizon {
         params: SeismicHorizonParams,
         cx: &Context<'_>,
     ) -> Result<Plan, Refusal> {
-        check_tolerances(&params)?;
+        check_tolerances(params.position_tolerance, params.minimum_fill)?;
 
         // 1. Read.
         let text = text_of("file", &inputs.file)?;
@@ -304,7 +278,8 @@ impl Operation for SeismicHorizon {
 
         // 3. Unit and domain.
         let (domain, unit) = resolve_z(
-            &params,
+            params.domain,
+            params.z_uom.as_deref(),
             export,
             columns.z_column.as_ref(),
             columns.z_domain,
@@ -359,7 +334,33 @@ impl Operation for SeismicHorizon {
         // 5. The frame, once - every object of the plan shares it.
         let mut rank = 0usize;
         let known = cx.known();
-        let frame = frame_for(&params.frame, domain, &unit, &known, cx, &mut rank, &mut says)?;
+        // A survey of the same title already in the package is reused when the
+        // samples agree with it: the horizon is laid on its grid, in its frame,
+        // and nothing of the survey is written. Samples that are no lattice
+        // have no survey to compare.
+        let reuse = match &measured {
+            Ok(lattice) => match seismic_writer::existing_survey(&survey_title, &inputs.existing)? {
+                Some(existing) => {
+                    let placement = seismic_writer::laid_on(
+                        &existing,
+                        lattice,
+                        &format!("the horizon `{title}`"),
+                        params.position_tolerance,
+                    )?;
+                    Some((existing, placement))
+                }
+                None => None,
+            },
+            Err(_) => None,
+        };
+        let frame = match &reuse {
+            Some((existing, _)) => {
+                let frame = seismic_writer::reused_frame(existing, &params.frame, &mut says)?;
+                check_named_axis(&known, &frame.crs, domain, &unit, &mut says)?;
+                frame
+            }
+            None => frame_for(&params.frame, domain, &unit, &known, cx, &mut rank, &mut says)?,
+        };
 
         let mut objects: Vec<NewObject> = Vec::new();
         let mut datasets: Vec<Dataset> = Vec::new();
@@ -379,13 +380,43 @@ impl Operation for SeismicHorizon {
 
         match measured {
             Ok(lattice) => {
-                let survey_seed = survey_seed(&survey_title, &frame.crs, &lattice);
-                let survey =
-                    seismic_writer::survey(&survey_title, &lattice, &frame.crs, &survey_seed, cx, &mut rank)?;
-                let horizon = seismic_writer::horizon(
+                // The survey: the package's own when one was reused, else
+                // written from what was measured.
+                let (grid, survey_objects, survey_says) = match &reuse {
+                    Some((existing, _)) => {
+                        says.push(Note {
+                            key: "survey-reused",
+                            detail: format!(
+                                "the survey `{}` of the package is reused: the horizon is laid on its grid `{}` and no survey object is written",
+                                existing.feature.title, existing.grid.title
+                            ),
+                        });
+                        (existing.grid.dor(), Vec::new(), Vec::new())
+                    }
+                    None => {
+                        let survey_seed = survey_seed(&survey_title, &frame.crs, &lattice);
+                        let survey = seismic_writer::survey(
+                            &survey_title,
+                            &lattice,
+                            &frame.crs,
+                            &survey_seed,
+                            cx,
+                            &mut rank,
+                        )?;
+                        (survey.grid, survey.objects, survey.says)
+                    }
+                };
+                let on = reuse
+                    .as_ref()
+                    .map(|(existing, placement)| seismic_writer::OnSurvey {
+                        survey: &existing.lattice,
+                        at: *placement,
+                    });
+                let horizon = seismic_writer::horizon_on(
                     &title,
                     &lattice,
-                    &survey.grid,
+                    on.as_ref(),
+                    &grid,
                     &frame.crs,
                     represented,
                     domain,
@@ -394,11 +425,11 @@ impl Operation for SeismicHorizon {
                     cx,
                     &mut rank,
                 )?;
-                objects.extend(survey.objects);
+                objects.extend(survey_objects);
                 objects.extend(horizon.objects);
                 datasets.extend(horizon.datasets);
                 shape = horizon.shape;
-                written_says.extend(survey.says);
+                written_says.extend(survey_says);
                 written_says.extend(horizon.says);
 
                 let nodes = lattice.inline.count * lattice.crossline.count;
@@ -583,10 +614,49 @@ impl Operation for SeismicHorizon {
     }
 }
 
+/// The frame a form proposes: the EPSG code the export's source system names, or
+/// a frame of the package that counts the way the horizon does. Shared with
+/// `seismic-horizons`, whose files are proposed a frame from the first of them.
+pub(super) fn suggest_frame(bag: &Pieces, slots: &mut Suggestions<'_>, read: &Picked) {
+    // The code the export names its source system by. A convention seen in
+    // the exports this was written against, not a documented one:
+    // TODO(verify) that `_P<code>` (ended by `_` or by the end of the name) is the EPSG code in every OpenWorks
+    // system name. It is proposed, never applied silently.
+    let epsg = read
+        .header
+        .source_system
+        .as_deref()
+        .and_then(epsg_in)
+        .filter(|code| crate::crs::is_geographic(*code) != Some(true));
+    let Some(epsg) = epsg else {
+        return;
+    };
+    let depth = read
+        .stated_domain()
+        .is_some_and(|(_, word)| word.eq_ignore_ascii_case("depth"));
+    let unit = unit_hint(bag).unwrap_or_else(|| "ms".to_string());
+    let axis = if depth { Axis::Depth } else { Axis::Time(unit) };
+    let known: Vec<Known> = bag.objects().map(|(_, known)| known.clone()).collect();
+    let fitting = crate::crs::compatible_frames_on(&known, epsg, &axis)
+        .into_iter()
+        .find_map(|one| one.reference.clone());
+    match fitting {
+        // A frame of the package, when one counts the way the horizon does:
+        // the two ways to give a frame exclude each other, so only one is
+        // proposed.
+        Some(reference) => slots.inferred("crs", reference.dor(), reference),
+        None => {
+            if let Some(slot) = slots.set("sourceEpsg", json!(epsg)) {
+                slot.about = "the EPSG code the coordinates are in, when no `crs` of the package is named - proposed from the code `_P<code>` (ended by `_` or by the end of the name) in the export's source cartographic system name (a convention to verify); the frame is then created here, with a vertical axis counting the horizon's domain";
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- reading
 
 /// What the file was read as.
-enum Read {
+pub(super) enum Read {
     /// One record of an OpenWorks export, with the export's header.
     Export(Box<Picked>),
     /// A table, read with the template's dialect.
@@ -594,12 +664,12 @@ enum Read {
 }
 
 /// The record of an export this run writes, with what the export says around it.
-struct Picked {
-    header: Header,
-    record: Record,
+pub(super) struct Picked {
+    pub(super) header: Header,
+    pub(super) record: Record,
     /// The `horizonName` and the `surveyName` of every other record of the
     /// file, in file order.
-    others: Vec<(String, String)>,
+    pub(super) others: Vec<(String, String)>,
 }
 
 /// The item an OpenWorks horizon export states its domain by, in the exports
@@ -748,7 +818,7 @@ fn pick(
 }
 
 impl Read {
-    fn table(&self) -> &Table {
+    pub(super) fn table(&self) -> &Table {
         match self {
             Read::Export(export) => &export.record.table,
             Read::Table(table) => table,
@@ -756,7 +826,7 @@ impl Read {
     }
 
     /// Where a row is, for a refusal: its file line when the format says it.
-    fn place(&self, row: usize) -> String {
+    pub(super) fn place(&self, row: usize) -> String {
         match self {
             Read::Export(export) => match export.record.lines.get(row) {
                 Some(line) => format!("line {line}"),
@@ -768,7 +838,7 @@ impl Read {
 }
 
 /// A document as UTF-8 text, or the refusal that names the slot.
-fn text_of<'a>(slot: &str, document: &'a Document) -> Result<&'a str, Refusal> {
+pub(super) fn text_of<'a>(slot: &str, document: &'a Document) -> Result<&'a str, Refusal> {
     std::str::from_utf8(&document.bytes).map_err(|why| {
         Refusal::on(
             slot,
@@ -782,7 +852,7 @@ fn text_of<'a>(slot: &str, document: &'a Document) -> Result<&'a str, Refusal> {
 }
 
 /// The template a document carries.
-fn template_of(document: &Document) -> Result<Template, Refusal> {
+pub(super) fn template_of(document: &Document) -> Result<Template, Refusal> {
     let text = text_of("template", document)?;
     osdu::read(text.trim_start_matches('\u{feff}'))
         .map_err(|why| Refusal::on("template", format!("`{}`: {why}", document.file)))
@@ -840,17 +910,17 @@ fn read_rows(
 }
 
 /// The six columns of the horizon, by rank in the table.
-struct Columns {
+pub(super) struct Columns {
     inline: usize,
     crossline: usize,
     x: usize,
     y: usize,
     z: usize,
     /// The template's description of z, when there is a template.
-    z_column: Option<Column>,
+    pub(super) z_column: Option<Column>,
     /// The domain the template's kind for z implies: a two way time is a time;
     /// a z coordinate says nothing.
-    z_domain: Option<Domain>,
+    pub(super) z_domain: Option<Domain>,
 }
 
 /// A name, reduced to what compares: lower case, letters and digits.
@@ -931,7 +1001,7 @@ fn column_of(table: &Table, column: &Column, role: &str) -> Result<usize, Refusa
 }
 
 /// Which column is what.
-fn bind(table: &Table, template: Option<&Template>) -> Result<Columns, Refusal> {
+pub(super) fn bind(table: &Table, template: Option<&Template>) -> Result<Columns, Refusal> {
     let (x, y, z, z_column, z_domain);
     match template {
         Some(template) => {
@@ -1021,7 +1091,7 @@ fn bind(table: &Table, template: Option<&Template>) -> Result<Columns, Refusal> 
 
 /// The samples, every number read with the dialect and every failure named by
 /// its file line.
-fn parse(file: &str, read: &Read, columns: &Columns) -> Result<Vec<Sample>, Refusal> {
+pub(super) fn parse(file: &str, read: &Read, columns: &Columns) -> Result<Vec<Sample>, Refusal> {
     let table = read.table();
     let dialect = table.dialect;
     // What the template says an absent z is written as - a sentinel, read
@@ -1080,7 +1150,7 @@ fn parse(file: &str, read: &Read, columns: &Columns) -> Result<Vec<Sample>, Refu
 
 // ------------------------------------------------------- unit and domain
 
-fn domain_word(domain: Domain) -> &'static str {
+pub(super) fn domain_word(domain: Domain) -> &'static str {
     match domain {
         Domain::Time => "time",
         Domain::Depth => "depth",
@@ -1098,8 +1168,9 @@ fn domain_of(word: &str) -> Option<Domain> {
 
 /// The domain and the unit of z, from what was said, each with its source -
 /// and a refusal naming both sources when they contradict.
-fn resolve_z(
-    params: &SeismicHorizonParams,
+pub(super) fn resolve_z(
+    domain_choice: Option<DomainChoice>,
+    z_uom: Option<&str>,
     export: Option<&Picked>,
     z_column: Option<&Column>,
     z_domain: Option<Domain>,
@@ -1119,7 +1190,7 @@ fn resolve_z(
     }
     let stated = stated.map(|(_, word)| word);
 
-    let (domain, domain_source) = if let Some(choice) = params.domain {
+    let (domain, domain_source) = if let Some(choice) = domain_choice {
         let domain: Domain = choice.into();
         if let Some(word) = stated
             && let Some(other) = domain_of(word)
@@ -1166,10 +1237,7 @@ fn resolve_z(
     }
 
     let template_unit = z_column.and_then(|c| c.uom.as_deref().map(|u| (c.name.as_str(), u)));
-    let (unit, unit_source) = match (
-        params.z_uom.as_deref().map(str::trim).filter(|u| !u.is_empty()),
-        template_unit,
-    ) {
+    let (unit, unit_source) = match (z_uom.map(str::trim).filter(|u| !u.is_empty()), template_unit) {
         (Some(unit), template) => {
             if let Some((name, other)) = template
                 && other != unit
@@ -1244,7 +1312,7 @@ fn unit_hint(bag: &Pieces) -> Option<String> {
 
 /// The frame of the plan: a `crs` of the package, or a compound created here
 /// whose vertical axis counts what the horizon counts.
-fn frame_for(
+pub(super) fn frame_for(
     params: &FrameParams,
     domain: Domain,
     unit: &str,
@@ -1270,7 +1338,7 @@ fn frame_for(
 /// What a named frame says of its vertical axis, against what the horizon
 /// counts - a time written in a frame that counts metres would be read as
 /// metres.
-fn check_named_axis(
+pub(super) fn check_named_axis(
     known: &[&Known],
     crs: &Value,
     domain: Domain,
@@ -1432,7 +1500,7 @@ fn created_frame(
 
 /// What names the survey: the title, the system and the lattice itself, so two
 /// horizons picked on the same survey write the same survey objects.
-fn survey_seed(title: &str, crs: &Value, lattice: &seismic_lattice::Lattice) -> String {
+pub(super) fn survey_seed(title: &str, crs: &Value, lattice: &seismic_lattice::Lattice) -> String {
     let mm = support::seed_mm;
     format!(
         "survey:{title}:{}:il{}/{}/{}:xl{}/{}/{}:{}:{}:{}:{}:{}:{}",
@@ -1509,23 +1577,17 @@ fn point_set(
 /// The two numbers that decide what a lattice is, checked before anything is
 /// read: a tolerance of zero or less admits nothing, and one that is not a
 /// number admits everything.
-fn check_tolerances(params: &SeismicHorizonParams) -> Result<(), Refusal> {
-    if !(params.position_tolerance.is_finite() && params.position_tolerance > 0.0) {
+pub(super) fn check_tolerances(position_tolerance: f64, minimum_fill: f64) -> Result<(), Refusal> {
+    if !(position_tolerance.is_finite() && position_tolerance > 0.0) {
         return Err(Refusal::on(
             "positionTolerance",
-            format!(
-                "the tolerance must be a positive number - {} given",
-                params.position_tolerance
-            ),
+            format!("the tolerance must be a positive number - {position_tolerance} given"),
         ));
     }
-    if !(params.minimum_fill.is_finite() && params.minimum_fill > 0.0 && params.minimum_fill <= 1.0) {
+    if !(minimum_fill.is_finite() && minimum_fill > 0.0 && minimum_fill <= 1.0) {
         return Err(Refusal::on(
             "minimumFill",
-            format!(
-                "the least share of nodes reached must be above 0 and at most 1 - {} given",
-                params.minimum_fill
-            ),
+            format!("the least share of nodes reached must be above 0 and at most 1 - {minimum_fill} given"),
         ));
     }
     Ok(())
@@ -1553,7 +1615,7 @@ fn is_template(name: &str) -> bool {
 /// The first record only: the head of a file holding several says nothing of
 /// the others, which is why the plan refuses a proposed name that belongs to
 /// another record than the one `record` picks.
-fn export_in(bag: &Pieces) -> Option<Picked> {
+pub(super) fn export_in(bag: &Pieces) -> Option<Picked> {
     let (name, bytes) = documents(bag).find(|(name, _)| !is_template(name))?;
     let sample: Cow<'_, str> = String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]);
     let head = head_of(&sample);
