@@ -221,6 +221,44 @@ fn close(a: [f64; 3], b: [f64; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
 }
 
+/// A RESQML 2.0.1 marker frame is read as the frame it extends: the same
+/// depths on the same trajectory give the same points and the same declared
+/// node count.
+///
+/// Break it: remove the `WellboreMarkerFrameRepresentation` entry from
+/// `builtin_readers` and `geometry::of` fails with "not evaluated yet" while
+/// `is_supported` turns false.
+#[test]
+fn a_marker_frame_is_read_like_a_frame() {
+    use energyml_resqml_2_0_1::WellboreMarkerFrameRepresentation;
+
+    let site = Site {
+        crs: vec![crs_a()],
+        datum: Some(datum(A, [0.0, 0.0, 0.0])),
+        trajectory: trajectory(10.0, 10.0, A),
+    };
+    let equivalent = frame(35.0);
+    let markers = WellboreMarkerFrameRepresentation {
+        uuid: "99999999-9999-4999-8999-999999999999".to_string(),
+        node_count: equivalent.node_count,
+        node_md: equivalent.node_md.clone(),
+        trajectory: dor(T),
+        ..Default::default()
+    };
+
+    assert!(geometry::is_supported(&markers));
+    assert!(geometry::supports("WellboreMarkerFrameRepresentation"));
+
+    let expected = geometry::of(&equivalent, &site).unwrap();
+    let found = geometry::of(&markers, &site).unwrap();
+    assert_eq!(found.patches.len(), 1);
+    assert_eq!(found.patches[0].points.len(), 2);
+    for (got, want) in found.patches[0].points.iter().zip(&expected.patches[0].points) {
+        assert!(close(*got, *want), "{got:?} vs {want:?}");
+    }
+    assert_eq!(geometry::declared_nodes(&markers), Some(2));
+}
+
 /// The line starts at MD 10, the datum is in the line's own CRS: the portion is
 /// the datum, then the line itself, in the frame of the line, and a caller
 /// places it with the same chain as the nodes.

@@ -877,8 +877,15 @@ fn formats<'py>(py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
 /// object and written verbatim by every format, so one spec yields the same
 /// keys in an OBJ comment, a GeoJSON property and a VTK field array.
 /// `standard_metadata()` gives the one this workspace ships.
+///
+/// `time_equivalence` is metres per second of vertical travel time. Without it
+/// an object whose CRS counts z in time is refused; with it the object is
+/// written and the `vertical_axis` note says the z is an equivalence, not a
+/// depth. `native_crs` writes the coordinates as stored, reprojecting nothing
+/// (it does not lift the time refusal by itself).
 #[pyfunction]
-#[pyo3(signature = (package, uris, format, placement = None, with_properties = false, metadata = None))]
+#[pyo3(signature = (package, uris, format, placement = None, with_properties = false, metadata = None, time_equivalence = None, native_crs = false))]
+#[allow(clippy::too_many_arguments)]
 fn export_of(
     py: Python<'_>,
     package: PyRef<'_, PyEpc>,
@@ -887,10 +894,20 @@ fn export_of(
     placement: Option<&str>,
     with_properties: bool,
     metadata: Option<&str>,
+    time_equivalence: Option<f64>,
+    native_crs: bool,
 ) -> PyResult<Py<PyAny>> {
     let bytes = package
         .inner
-        .export(&uris, format, placement, with_properties, metadata)
+        .export_with(
+            &uris,
+            format,
+            placement,
+            with_properties,
+            metadata,
+            time_equivalence,
+            native_crs,
+        )
         .map_err(failed)?;
     Ok(PyBytes::new(py, &bytes).into_any().unbind())
 }

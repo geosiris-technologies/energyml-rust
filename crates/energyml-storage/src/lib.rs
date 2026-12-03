@@ -95,6 +95,8 @@ pub mod hdf5;
 pub mod import;
 /// The kind of an edge, primary or secondary, and what each answer rests on.
 pub mod kinds;
+/// Percent-escapes undone in one place, for file names carried by a URI.
+pub mod percent;
 pub mod raw;
 /// Changing what a part declares itself to be, without parsing what it holds.
 pub mod relabel;

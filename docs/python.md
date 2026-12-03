@@ -192,6 +192,24 @@ colour ramp is empty when the package states none: no default is invented.
 `export_of` returns bytes. The list of formats is the exporter registry's own. A
 format that cannot write an object **refuses, naming it**.
 
+An object whose CRS counts z in time is refused by default: a surface in
+seconds has no depth. Two optional arguments change what is written:
+
+```python
+# metres per second of vertical travel time; the file says it is an equivalence
+export_of(pkg, [uri], "geojson", time_equivalence=2000.0)
+# coordinates as stored, reprojecting nothing (GeoJSON is then not WGS 84)
+export_of(pkg, [uri], "geojson", native_crs=True)
+```
+
+`time_equivalence` lifts the refusal and writes a `vertical_axis` note beside the
+geometry (a GeoJSON property, an OBJ comment, a VTK field): the z is a display
+equivalence, not a depth, and a real depth is half or double it. A value that is
+not a finite number above zero is refused. `native_crs` writes the placed
+coordinates in the object's own CRS and accepts shapes whose projection has no
+EPSG code; it does not lift the time refusal on its own, so an object in time
+needs both.
+
 ## Judging and saving a package
 
 ```python

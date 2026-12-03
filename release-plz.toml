@@ -2,9 +2,9 @@
 # Docs: https://release-plz.dev/docs/config
 #
 # Every crate has its own version (its own `version = "..."`, no workspace version)
-# and is bumped only when it, or a crate it depends on, changed. The product (the
-# `energyml` command, the Python wheel and the `energyml` facade crate) shares one
-# number through `version_group`, and the GitHub release `vX.Y.Z` names it.
+# and is bumped only when it, or a crate it depends on, changed. The product number
+# (the `energyml` command, its archives and image, and the Python wheel) is the
+# version of `energyml-cli`, and the GitHub release `vX.Y.Z` names it.
 
 [workspace]
 # One changelog per published crate, written from conventional commits.
@@ -42,29 +42,24 @@ semver_check = false
 name = "energyml-build-derive"
 semver_check = false
 
-# The product: one number for the three crates below. release-plz applies the group
-# only to members that have changes (or that depend on one that does), so a member
-# left behind is caught by the `product-versions` job in ci.yml.
+# The product number. A release that brings features moves its minor version, even
+# in 0.x: the command and the wheel are what users install, and "0.4.1" would not
+# say that a release added operations. (For a library that would break Cargo's
+# rules on 0.x; this crate is a binary, nothing depends on its Rust API.)
 [[package]]
 name = "energyml-cli"
-version_group = "product"
+features_always_increment_minor = true
 # The binary release is built by workflows/release-cli.yml from the `vX.Y.Z` release,
 # whose tag must equal this crate's version (checked in release-plz.yml).
 # A binary crate with a thin library: the check has nothing useful to compare.
 semver_check = false
 
-[[package]]
-name = "energyml"
-version_group = "product"
-
+# Published to PyPI by the python workflow, never to crates.io, and not versioned by
+# release-plz: the wheel takes the product number (the version of energyml-cli) when
+# it is built, so the version in this crate's manifest is not what users see.
 [[package]]
 name = "energyml-python"
-version_group = "product"
-# Published to PyPI by the python workflow, not to crates.io. It is released (so its
-# version moves with the group) but not published, and not tagged: the wheel is built
-# from the `vX.Y.Z` release, or from a hand-made `python-vX.Y.Z` tag.
-release = true
+release = false
 publish = false
-git_tag_enable = false
 # A cdylib for pyo3: no Rust API to compare.
 semver_check = false

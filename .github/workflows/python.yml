@@ -51,12 +51,12 @@ env:
   FEATURES: python,pyo3/extension-module,hdf5-static
 
 jobs:
-  # The version the wheels carry. A tag must name exactly the version the crate
-  # declares (its own version in Cargo.toml, equal to the energyml-cli version: the
-  # product number, see ci.yml `product-versions`), and the wheels keep it (empty
-  # output: pyproject's dynamic version, read from Cargo.toml). A push to a branch
-  # builds a PEP 440 development version above the last release: X.Y.(Z+1).devN,
-  # or X.Y.Z.devN when the crate already carries a pre-release (X.Y.Z-alpha.1 on dev).
+  # The version the wheels carry: the product number, which is the version of the
+  # energyml-cli crate (the version in energyml-python's own manifest is not used).
+  # A release `vX.Y.Z` must name it exactly; a hand-made `python-vX.Y.Z` tag names
+  # the wheel's version itself. A push to a branch builds a PEP 440 development
+  # version above it: X.Y.(Z+1).devN, or X.Y.Z.devN when it is a pre-release.
+  # A pre-release version (X.Y.Z-alpha.N) is written the PEP 440 way (X.Y.ZaN).
   version:
     # A GitHub release of one library (`<crate>-vX.Y.Z`) is not the product's: no wheel.
     if: github.event_name == 'push' || (github.event_name == 'release' && startsWith(github.ref_name, 'v'))
@@ -68,31 +68,44 @@ jobs:
       - id: v
         shell: bash
         run: |
-          crate=$(cargo metadata --no-deps --format-version 1 \
-            | python3 -c "import sys,json; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='energyml-python'))")
-          if ! [[ "$crate" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-.+)?$ ]]; then
-            echo "::error::energyml-python version not read: '$crate'"
+          product=$(cargo metadata --no-deps --format-version 1 \
+            | python3 -c "import sys,json; print(next(p['version'] for p in json.load(sys.stdin)['packages'] if p['name']=='energyml-cli'))")
+          if ! [[ "$product" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-.+)?$ ]]; then
+            echo "::error::energyml-cli version not read: '$product'"
             exit 1
           fi
+          pep440() {
+            python3 - "$1" <<'EOF'
+          import re, sys
+          v = sys.argv[1]
+          m = re.fullmatch(r"(\d+\.\d+\.\d+)(?:-(alpha|beta|rc)\.(\d+))?", v)
+          if not m:
+              sys.exit(f"not a version: {v}")
+          print(m[1] + ({"alpha": "a", "beta": "b", "rc": "rc"}[m[2]] + m[3] if m[2] else ""))
+          EOF
+          }
           if [ "$GITHUB_REF_TYPE" = tag ]; then
-            # `vX.Y.Z` (a release) or `python-vX.Y.Z`.
-            tag="${GITHUB_REF_NAME#python-}"
-            tag="${tag#v}"
-            echo "tag=$tag crate=$crate"
-            if [ "$tag" != "$crate" ]; then
-              echo "::error::tag $GITHUB_REF_NAME does not match energyml-python version $crate"
-              exit 1
-            fi
-            echo "version=" >> "$GITHUB_OUTPUT"
+            case "$GITHUB_REF_NAME" in
+              python-v*) wheel="${GITHUB_REF_NAME#python-v}" ;;
+              v*)
+                wheel="${GITHUB_REF_NAME#v}"
+                if [ "$wheel" != "$product" ]; then
+                  echo "::error::tag $GITHUB_REF_NAME does not match the product number (energyml-cli $product)"
+                  exit 1
+                fi ;;
+              *) echo "::error::$GITHUB_REF_NAME is no product tag"; exit 1 ;;
+            esac
+            version=$(pep440 "$wheel")
           else
-            core="${crate%%-*}"
-            if [ "$core" = "$crate" ]; then
+            core="${product%%-*}"
+            if [ "$core" = "$product" ]; then
               IFS=. read -r major minor patch <<< "$core"
               core="$major.$minor.$((patch + 1))"
             fi
-            echo "crate=$crate development=$core.dev$GITHUB_RUN_NUMBER"
-            echo "version=$core.dev$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+            version="$core.dev$GITHUB_RUN_NUMBER"
           fi
+          echo "product=$product wheel=$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
   # Pull requests: one Linux wheel, installed and exercised.
   test-wheel:
@@ -145,7 +158,7 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - name: Development version
+      - name: The wheel version
         if: needs.version.outputs.version != ''
         shell: bash
         env:
@@ -204,7 +217,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - name: Development version
+      - name: The wheel version
         if: needs.version.outputs.version != ''
         shell: bash
         env:

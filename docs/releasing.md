@@ -21,12 +21,15 @@ tags it `<crate>-vX.Y.Z`.
 
 ### The product number
 
-The command line, the Python wheel, the Docker image and the `energyml` facade
-crate are one product, and the product has one number: the version of
-`energyml-cli`, `energyml-python` and `energyml`, which move together
-(`version_group` in `release-plz.toml`). A GitHub release is tagged with it,
-`vX.Y.Z`, and the workflows refuse a tag that differs from the version of
-`energyml-cli`. A job of the CI fails when the three crates differ.
+The command line, its archives, the Docker image and the Python wheel are one
+product, and the product has one number: the version of `energyml-cli`. A GitHub
+release is tagged with it, `vX.Y.Z`, and the workflows refuse a tag that differs.
+The wheel takes that number when it is built (PEP 440 spelling: `0.5.0a1` for
+`0.5.0-alpha.1`); the version in `energyml-python`'s own manifest is not used, and
+release-plz does not move it. A release that brings features moves the product's
+minor version even in 0.x (`features_always_increment_minor` on `energyml-cli`
+only): a library keeps Cargo's 0.x rules, the product says what changed. The
+`energyml` facade crate is a library like the others, with its own version.
 
 A library crate can be released alone, without the product: its tag is
 `<crate>-vX.Y.Z`, and it builds no wheel, no archive and no image (their workflows
@@ -151,8 +154,8 @@ Publishing a release or a pre-release starts, each from the release:
 | not published | | `energyml-tests`, `energyml-roundtrip`, `energyml-python` as a crate (it ships as wheels) |
 
 Each workflow first checks that the tag names the version of the crate it builds
-(`energyml-cli` for the archives and the image, `energyml-python` for the wheels), and
-stops before uploading anything otherwise.
+(`energyml-cli` for the archives, the image and the wheels), and stops before
+uploading anything otherwise.
 
 Between releases, every push to `main` that touches the crates publishes a
 development build of the wheels to TestPyPI (`X.Y.(Z+1).devN`), and the image
@@ -179,7 +182,7 @@ nothing else to say gets a patch version whose only change is the requirement.
 | 4 | the eight RESQML, WITSML and PRODML crates | yes |
 | 5 to 7 | `energyml-schemas`, `energyml-storage`, `energyml-domain` | yes |
 | 8 to 12 | `energyml-geometry`, `-proj`, `-sheet`, `-rules`, `-analysis`, `-cache`, `-export`, `-section`, `-build`, `-providers`, and the crates the table below does not list (`energyml-views`, `energyml-mcp`) | yes |
-| 13 | `energyml-cli`, `energyml`, and `energyml-python` | yes, and the product number moves |
+| 13 | `energyml-cli` and `energyml` (and the wheel, built from the product) | yes, and the product number moves |
 
 That is about thirty republications for one decision, plus a new version of every
 downstream repository that names those crates (the ETP stack in `retp`). The exact

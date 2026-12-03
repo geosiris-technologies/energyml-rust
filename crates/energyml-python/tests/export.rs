@@ -274,6 +274,89 @@ fn a_metadata_spec_reaches_the_document() {
 }
 
 #[test]
+fn a_time_object_is_refused_until_an_equivalence_is_stated() {
+    let Some(package) = package() else { return };
+
+    // The refusal is the default and stays it; the equivalence is what lifts it.
+    // The frames of this package state no EPSG code, so every object is written
+    // in its stored coordinates (`native_crs`): what is left to refuse is the
+    // time axis. The first object refused with `native_crs` alone and written
+    // once an equivalence is added is a time-domain object, whatever its type.
+    let found = package
+        .find(Some("Representation"), None)
+        .into_iter()
+        .find_map(|one| {
+            let uris = std::slice::from_ref(&one.uri);
+            package
+                .export_with(uris, "geojson", None, false, None, None, true)
+                .err()?;
+            let written = package
+                .export_with(uris, "geojson", None, false, None, Some(2000.0), true)
+                .ok()?;
+            Some((one, written))
+        });
+    // Not a skip: the pinned package holds a grid in a time frame (the case of
+    // issue #27). Finding none written once an equivalence is stated means the
+    // equivalence no longer reaches the exporter.
+    let (_, written) = found.expect(
+        "no representation refused in its stored coordinates was written once an equivalence was stated",
+    );
+    let text = String::from_utf8_lossy(&written);
+    assert!(
+        text.contains("vertical_axis"),
+        "the equivalence is written nowhere in the file: {text}"
+    );
+    assert!(
+        text.contains("2000"),
+        "the note does not state the number it was given: {text}"
+    );
+}
+
+#[test]
+fn an_equivalence_that_is_not_a_positive_number_is_refused_before_the_walk() {
+    let Some(package) = package() else { return };
+    let uris =
+        ["eml:///resqml22.TriangulatedSetRepresentation(00000000-0000-4000-8000-000000000000)".to_string()];
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let why = package
+            .export_with(&uris, "geojson", None, false, None, Some(bad), false)
+            .expect_err("a meaningless equivalence is refused");
+        assert!(
+            why.contains("time_equivalence"),
+            "the refusal does not name the argument: {why}"
+        );
+    }
+}
+
+#[test]
+fn native_crs_writes_the_coordinates_as_stored() {
+    let Some(package) = package() else { return };
+
+    // An object GeoJSON writes both ways must not write the same numbers: one
+    // is reprojected to longitude/latitude, the other is what the file holds.
+    // Identical output would mean the switch reached nothing.
+    let differing = package
+        .find(Some("Representation"), None)
+        .into_iter()
+        .find_map(|one| {
+            let uris = std::slice::from_ref(&one.uri);
+            let reprojected = package.export(uris, "geojson", None, false, None).ok()?;
+            let native = package
+                .export_with(uris, "geojson", None, false, None, None, true)
+                .ok()?;
+            Some((reprojected, native))
+        });
+    let Some((reprojected, native)) = differing else {
+        eprintln!("skipped: no representation of this package writes as GeoJSON both ways");
+        return;
+    };
+    assert_ne!(
+        reprojected, native,
+        "native_crs changed nothing: the switch is not reaching the exporter"
+    );
+}
+
+#[test]
 fn an_object_this_package_does_not_hold_is_refused_by_name() {
     // The walk keeps what it could evaluate, so a uri that named nothing would
     // simply be missing from the result - and a document missing an object

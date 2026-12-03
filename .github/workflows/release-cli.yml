@@ -4,7 +4,7 @@ name: release-cli
 # per target to a GitHub release: the release `vX.Y.Z` (or the pre-release
 # `vX.Y.Z-alpha.N`) a maintainer publishes, the one that publishes everything (see
 # docs/releasing.md). The tag must equal the version of the energyml-cli crate (the
-# product number, shared with energyml-python and the energyml facade); this workflow
+# product number); this workflow
 # publishes only the CLI archives, crates.io and PyPI are other workflows' business.
 # A manual run (`gh workflow run release-cli.yml --ref <tag>`)
 # rebuilds the archives of an existing release.
