@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-views-v0.4.0...energyml-views-v0.5.0) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(domain)* category colours from their lookup table, and limits along a well
+- *(domain)* one reading of the values along a well frame
+
+### Fixed
+
+- ship the Apache-2.0 licence text with every published crate
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Added
 
 - *(views)* `paint_wells`: the colours along the wells a section keeps, by one door - a property chosen by a piece of its title on the frames of the well, carried by measured depth onto the nodes the section kept, coloured by the package's colours (the map put on the table of a category by exact key, else a palette, said), with its legend; several properties that fit are refused by name and a well without one is counted; ADR 0054

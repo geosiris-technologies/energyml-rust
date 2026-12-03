@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-mcp-v0.4.0...energyml-mcp-v0.4.1) - 2026-12-03
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ## [0.4.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-mcp-v0.3.0...energyml-mcp-v0.4.0) - 2026-11-16
 
 ### Added
