@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cli-v0.4.0...energyml-cli-v0.5.0) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(domain)* category colours from their lookup table, and limits along a well
+
+### Fixed
+
+- *(build)* every activity follows its template, and a stale template is replaced
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Added
 
 - *(cli)* `energyml profile --svg --paint-wells TITLE` paints the wells of the section along the property whose title contains `TITLE`, with its legend, and prints how many wells were painted, had no such property or were refused; the strata lines stay over the paint with `--strata-ticks`; ADR 0054

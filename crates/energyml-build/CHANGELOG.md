@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-build-v0.4.0...energyml-build-v0.5.0) - 2026-12-03
+
+### Added
+
+- *(build)* import interpretation exports - shared surveys, well markers, faults
+- *(build)* seismic-horizon, a horizon export written on its survey
+- *(build)* find a compatible frame of a package for a time axis
+- *(build)* read OpenWorks ASCII exports
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(build)* contacts by category or by threshold, along the trajectory
+
+### Fixed
+
+- *(storage)* one lookup rule for addresses and references, and percent-escaped file names
+- *(build)* read every record of an OpenWorks export, and an empty value
+- *(build)* format seismic-horizon and name its writer without a link
+- *(build)* every activity follows its template, and a stale template is replaced
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+- *(build)* two well tests no longer share a temporary folder
+- *(build)* the helper of the written counts names no private item
+
 ### Added
 
 - *(build)* `contacts-from-frames` reads a categorical property (`categoryKind`, `codes`, `labels` - the classes are titled with their label) or a threshold on a continuous one (`thresholdKind`, `threshold`, `thresholdSide`) as well as the units, places a contact on nodes `inside`, `outside` or `interpolated` (`place`; the interpolated point on the frame's trajectory at its measured depth, a frame without a readable trajectory refused alone), and keeps all, the first or the last contact of each class and side in each hole (`which`); each point carries its rank in a `rank` property of its point set, written when a class comes back; ADR 0053

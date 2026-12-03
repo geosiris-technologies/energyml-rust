@@ -1,7 +1,7 @@
 [package]
 name = "energyml-storage"
 description = "Reads and writes EnergyML data stores: EPC files today, ETP dataspaces later, behind one abstraction."
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 rust-version.workspace = true
 # Spelled out rather than inherited: wasm-pack parses the manifests of a

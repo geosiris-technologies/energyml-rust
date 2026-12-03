@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-core-v0.4.0...energyml-core-v0.4.1) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+
+### Other
+
+- one version per crate
+
 ### Added
 
 - *(core)* `color::hue_unit`, `color::to_degrees` and `color::HueUnit`: the unit of the hues of a set of colours, read from the numbers (ADR 0055)

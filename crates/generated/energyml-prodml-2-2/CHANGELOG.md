@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-prodml-2-2-v0.4.0...energyml-prodml-2-2-v0.4.1) - 2026-12-03
+
+### Fixed
+
+- ship the Apache-2.0 licence text with every published crate
+
+### Other
+
+- *(generated)* regenerate from the schemas
+- the LICENSE files of the generated crates come from the generator
+- one version per crate
+- 0.5.0-alpha.1
+
 ## [0.3.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-prodml-2-2-v0.2.0...energyml-prodml-2-2-v0.3.0) - 2026-10-16
 
 ### Other

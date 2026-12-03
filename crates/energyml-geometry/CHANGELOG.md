@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-geometry-v0.4.0...energyml-geometry-v0.4.1) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(build)* contacts by category or by threshold, along the trajectory
+
+### Fixed
+
+- *(geometry)* read a WellboreMarkerFrameRepresentation like the frame it extends
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Changed
 
 - *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
