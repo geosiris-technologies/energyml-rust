@@ -78,6 +78,7 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
     let ni = dimension(representation, "Ni", at)?;
     let nj = dimension(representation, "Nj", at)?;
     let nk = dimension(representation, "Nk", at)?;
+    refuse_unread_topology(representation, at)?;
 
     let Some(geometry) = field_object(representation, "Geometry") else {
         // A grid may legitimately have none: a **local grid** is a refinement
@@ -229,6 +230,58 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
         closed: Vec::new(),
     }])
 }
+
+/// **Refuse, by name, a grid whose topology this reader does not read.**
+///
+/// Three things in an `IjkGridRepresentation` change the shape of the grid, and none of them is read. Each used to
+/// end differently, and the differences are the reason for this function:
+///
+/// - `RadialGridIsComplete = true` makes the grid periodic in J: `NJ` pillars in J and not `NJ + 1` (RESQML TRG 2.2,
+///   `IjkGridRepresentation.RadialGridIsComplete`: "If TRUE, then NJL=NJ. Otherwise, NJL=NJ+1"). The reader counted
+///   `(Ni + 1) x (Nj + 1)` pillars and refused the file with a message about the **number of points**, which accuses
+///   the file. It is refused here by what it is.
+/// - `IjGaps` says adjacent columns are split from each other, "modeled by introducing additional (split) pillars"
+///   (same schema, `IjGaps`), which are further coordinate lines the reader does not look for. Same ending: a count
+///   that does not agree, and a message that accuses the file.
+/// - `SplitNodes` (RESQML 2.0.1) / `SplitNodePatch` (RESQML 2.2) add nodes on coordinate lines "to represent complex
+///   geometries, e.g., for stair-step grids and reverse faults": each names the cell(s) that use it, in place of the
+///   parent node, and the **location of the new node is not in `Points`** (the file's `AdditionalGridPoints` hold it).
+///   Ignored, nothing disagrees: every cell is built, and each cell that uses a split node is drawn with the corner at
+///   its parent node, which is a plausible hexahedron and a wrong one. It is the one of the three that used to draw.
+///
+/// None of these is a gap this build will fill by waiting for a release without a decision: reading them is a design
+/// (which adjacency a closing column has, which cell takes which split corner). Until then the refusal says what the
+/// file holds. TODO(verify): the technical reference page of `SplitNodePatch` and of `IjGaps`.
+fn refuse_unread_topology(representation: &dyn Reflect, at: &str) -> Result<()> {
+    if energyml_core::reflect::fields::flag(representation, "RadialGridIsComplete") == Some(true) {
+        return Err(Error::unsupported(
+            "a complete radial grid (`RadialGridIsComplete` is true: periodic in J, `Nj` pillars in J instead of `Nj + 1`)",
+            at,
+        ));
+    }
+    let Some(geometry) = field_object(representation, "Geometry") else {
+        return Ok(());
+    };
+    if field_object(geometry, "IjGaps").is_some() {
+        return Err(Error::unsupported(
+            "a grid with `IjGaps` (adjacent columns split from each other, which adds pillars and coordinate lines)",
+            at,
+        ));
+    }
+    if SPLIT_NODE_FIELDS
+        .iter()
+        .any(|field| field_object(geometry, field).is_some())
+    {
+        return Err(Error::unsupported(
+            "a grid with split nodes (`SplitNodes` / `SplitNodePatch`: extra nodes on coordinate lines, which cells use in place of their parent node)",
+            at,
+        ));
+    }
+    Ok(())
+}
+
+/// The two spellings of the split nodes of a grid's geometry: RESQML 2.0.1 and RESQML 2.2.
+const SPLIT_NODE_FIELDS: &[&str] = &["SplitNodes", "SplitNodePatch"];
 
 /// Put the eight corners in the order VTK asks for.
 ///

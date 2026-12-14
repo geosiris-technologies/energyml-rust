@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- *(geometry)* an `IjkGridRepresentation` with `IjGaps`, with split nodes (`SplitNodes` in RESQML 2.0.1, `SplitNodePatch` in 2.2) or with `RadialGridIsComplete` true is refused by that name, where `IjGaps` and a complete radial grid were refused by a count of points that accused the file and split nodes were ignored (the cells that use one were drawn at their parent node)
 - *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
 
 ### Fixed
