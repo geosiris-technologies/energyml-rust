@@ -11,9 +11,9 @@
 
 use energyml_domain::source::NoObjects;
 use energyml_eml_2_3::{DataObjectReference, FloatingPointXmlArray, IndexableElement};
+use energyml_geometry::AttributeScope;
 use energyml_geometry::geometry::{Geometry, Patch, Topology};
 use energyml_geometry::scene::{self, SceneObject};
-use energyml_geometry::AttributeScope;
 use energyml_resqml_2_2::{AbstractValueArray, ContinuousProperty};
 
 const OBJECT: &str = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -77,7 +77,8 @@ fn property(values: Vec<f64>) -> ContinuousProperty {
 #[test]
 fn a_property_with_a_value_per_numbered_cell_is_gathered_onto_the_drawn_cells() {
     let object = grid(3, vec![0, 2, 3]);
-    let (found, notes) = scene::attributes_for(&object, &[&property(vec![10.0, 20.0, 30.0, 40.0])], &NoObjects);
+    let (found, notes) =
+        scene::attributes_for(&object, &[&property(vec![10.0, 20.0, 30.0, 40.0])], &NoObjects);
     assert_eq!(found.len(), 1, "attached, not refused: {notes:?}");
     assert_eq!(found[0].scope, AttributeScope::Cells);
     assert_eq!(found[0].values, vec![10.0, 30.0, 40.0]);
@@ -98,7 +99,10 @@ fn a_property_as_long_as_the_drawn_cells_is_refused() {
     assert!(found.is_empty(), "{found:?}");
     let note = notes.join(" | ");
     assert!(note.contains("3 value(s) for 4 cell(s)"), "{note}");
-    assert!(note.contains("declares 4 cell(s) and 3 of them are drawn"), "{note}");
+    assert!(
+        note.contains("declares 4 cell(s) and 3 of them are drawn"),
+        "{note}"
+    );
 }
 
 /// Any other length stays refused, by its numbers, and says both counts.
@@ -141,6 +145,10 @@ fn numbers_and_positions_are_inverse() {
     for (position, number) in geometry.cell_numbers().into_iter().enumerate() {
         assert_eq!(geometry.locate_cell(number), Some((0, position)));
     }
-    assert_eq!(geometry.locate_cell(1), None, "an undefined cell is drawn nowhere");
+    assert_eq!(
+        geometry.locate_cell(1),
+        None,
+        "an undefined cell is drawn nowhere"
+    );
     assert_eq!(geometry.locate_cell(4), None, "past the grid");
 }

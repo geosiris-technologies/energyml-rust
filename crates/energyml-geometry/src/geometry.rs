@@ -404,9 +404,9 @@ impl Topology {
     /// [`Geometry::cell_numbers`] / [`Geometry::locate_cell`].
     pub fn numbering_span(&self) -> usize {
         match self {
-            Topology::Hexahedra { dimensions, index, .. } if !index.is_empty() => {
-                dimensions.iter().product()
-            }
+            Topology::Hexahedra {
+                dimensions, index, ..
+            } if !index.is_empty() => dimensions.iter().product(),
             _ => self.cell_count(),
         }
     }
@@ -482,7 +482,10 @@ impl Geometry {
     /// property of a grid with undefined cells has one value for, where
     /// [`Geometry::cell_count`] is only the cells drawn.
     pub fn numbering_span(&self) -> usize {
-        self.patches.iter().map(|patch| patch.topology.numbering_span()).sum()
+        self.patches
+            .iter()
+            .map(|patch| patch.topology.numbering_span())
+            .sum()
     }
 
     /// The number of each drawn cell, in drawing order (the order of
@@ -1022,6 +1025,9 @@ pub fn declared_nodes(representation: &dyn Reflect) -> Option<u64> {
 /// across versions by construction, so these cover RESQML 2.0.1 and 2.2 alike,
 /// and the next release too unless it respells the insides.
 pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
+    /// What a concept says it assumed or left out while being read.
+    type NotesFn = fn(&dyn Reflect, &dyn ValueSource) -> Vec<String>;
+
     /// A reader defined by a concept name and a function.
     struct Builtin {
         name: &'static str,
@@ -1034,7 +1040,7 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         nodes: Option<fn(&dyn Reflect) -> Option<u64>>,
         /// What the read assumed or left out, when the concept has something to say
         /// ([`RepresentationReader::notes`]).
-        notes: Option<fn(&dyn Reflect, &dyn ValueSource) -> Vec<String>>,
+        notes: Option<NotesFn>,
     }
 
     impl RepresentationReader for Builtin {
@@ -1411,7 +1417,9 @@ fn polyline(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
         // only states what the object holds.
         let closed = matches!(
             representation.field_ignore_case("IsClosed"),
-            Some(energyml_core::value::FieldValue::Scalar(energyml_core::value::Scalar::Bool(true)))
+            Some(energyml_core::value::FieldValue::Scalar(
+                energyml_core::value::Scalar::Bool(true)
+            ))
         );
         let length = points.len() as u32;
         let start = node_offset;

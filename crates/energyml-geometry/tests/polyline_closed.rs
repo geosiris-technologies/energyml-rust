@@ -16,7 +16,7 @@ use energyml_geometry::geometry::{self, Geometry, Patch, Topology};
 mod v201 {
     use energyml_eml_2_0::DataObjectReference;
     use energyml_resqml_2_0_1::{
-        AbstractPoint3dArray, AnyPointGeometry, DoubleConstantArray, AbstractDoubleArray, NodePatch, Point3d,
+        AbstractDoubleArray, AbstractPoint3dArray, AnyPointGeometry, DoubleConstantArray, NodePatch, Point3d,
         Point3dLatticeArray, Point3dOffset, PointGeometry, PolylineRepresentation,
     };
 
@@ -57,9 +57,7 @@ mod v201 {
 }
 
 mod v22 {
-    use energyml_eml_2_3::{
-        AbstractFloatingPointArray, DataObjectReference, FloatingPointConstantArray,
-    };
+    use energyml_eml_2_3::{AbstractFloatingPointArray, DataObjectReference, FloatingPointConstantArray};
     use energyml_resqml_2_2::{
         AbstractPoint3dArray, AnyPointGeometry, Point3d, Point3dLatticeArray, Point3dLatticeDimension,
         PointGeometry, PolylineRepresentation,

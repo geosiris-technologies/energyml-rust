@@ -692,7 +692,8 @@ pub fn attributes_for(
     let fits = |elements: usize, components: u64, held: usize| {
         matches!(
             energyml_domain::property::count_fit(elements as u64, components, held as u64),
-            energyml_domain::property::CountFit::Fits | energyml_domain::property::CountFit::OnePerElement { .. }
+            energyml_domain::property::CountFit::Fits
+                | energyml_domain::property::CountFit::OnePerElement { .. }
         )
     };
     // **One line, and only one**: a wellbore frame, whose `intervals` are its
