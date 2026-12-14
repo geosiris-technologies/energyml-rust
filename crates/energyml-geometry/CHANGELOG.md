@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - *(geometry)* a `PolylineRepresentation` states its `IsClosed` (both RESQML versions): a closed polyline is drawn and exported with the segment back to its first node, as a closed polyline of a set already was
-- *(geometry)* a per-cell property of a grid with undefined cells is attached: its one value per cell number is gathered onto the drawn cells (`Geometry::cell_numbers`, the inverse of `Geometry::locate_cell`, which a sub-representation of cells reads through); a length that is neither the declared nor the drawn cell count is still refused, with both counts
+- *(geometry)* a per-cell property of a grid with undefined cells is attached: its one value per cell number is gathered onto the drawn cells (`Geometry::cell_numbers`, the inverse of `Geometry::locate_cell`, which a sub-representation of cells reads through); any other length, the drawn cell count included, is refused with both counts
 
 ### Added
 

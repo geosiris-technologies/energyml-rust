@@ -83,19 +83,22 @@ fn a_property_with_a_value_per_numbered_cell_is_gathered_onto_the_drawn_cells() 
     assert_eq!(found[0].values, vec![10.0, 30.0, 40.0]);
 }
 
-/// Three values on the same grid: as many as cells are **drawn**, so they are
-/// taken as one value per drawn cell, in drawing order, and nothing is moved.
-/// A producer that wrote only the defined cells is read as it wrote; the spec
-/// says the value count is the grid's (here 4), so this is a leniency.
+/// Three values on the same grid: as many as cells are **drawn**, but the grid
+/// declares 4, and a property holds one value per declared cell. A file that
+/// wrote the defined cells alone is malformed: refused, with both counts, not
+/// guessed.
 ///
-/// To break it: make the gather unconditional; the three values are then
-/// refused as not being 4, or read as numbers 0..3 and the last is lost.
+/// To break it: accept the drawn count again in `attributes_for` (a `fits`
+/// test on `cell_count` before the declared one); the three values are then
+/// attached and `found` is not empty.
 #[test]
-fn a_property_as_long_as_the_drawn_cells_is_read_one_per_drawn_cell() {
+fn a_property_as_long_as_the_drawn_cells_is_refused() {
     let object = grid(3, vec![0, 2, 3]);
     let (found, notes) = scene::attributes_for(&object, &[&property(vec![1.0, 2.0, 3.0])], &NoObjects);
-    assert_eq!(found.len(), 1, "attached: {notes:?}");
-    assert_eq!(found[0].values, vec![1.0, 2.0, 3.0]);
+    assert!(found.is_empty(), "{found:?}");
+    let note = notes.join(" | ");
+    assert!(note.contains("3 value(s) for 4 cell(s)"), "{note}");
+    assert!(note.contains("declares 4 cell(s) and 3 of them are drawn"), "{note}");
 }
 
 /// Any other length stays refused, by its numbers, and says both counts.
@@ -108,7 +111,7 @@ fn a_property_of_another_length_is_refused_with_both_counts() {
     let (found, notes) = scene::attributes_for(&object, &[&property(vec![1.0, 2.0])], &NoObjects);
     assert!(found.is_empty(), "{found:?}");
     let note = notes.join(" | ");
-    assert!(note.contains("2 value(s) for 3 cell(s)"), "{note}");
+    assert!(note.contains("2 value(s) for 4 cell(s)"), "{note}");
     assert!(note.contains("declares 4 cell(s)"), "{note}");
 }
 

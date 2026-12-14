@@ -812,18 +812,16 @@ pub fn attributes_for(
         let mut components = read.values_per_element().max(1);
         // **A grid with undefined cells has one value per cell number, not per
         // drawn cell** (RESQML TRG v2.2, section 5.1, page 93). When the
-        // values fit the numbering and do not fit the drawn cells, they are
-        // gathered onto the drawn cells below, through the same numbering a
-        // sub-representation reads its indices in. A length that fits the
-        // drawn cells is kept as it is (a producer that wrote only the defined
-        // cells), and any other length is refused as before.
-        let per_number = scope == AttributeScope::Cells
-            && cell_span != cell_count
-            && !fits(cell_count, components, values.len())
-            && fits(cell_span, components, values.len());
+        // values fit the numbering they are gathered onto the drawn cells
+        // below, through the same numbering a sub-representation reads its
+        // indices in. Where the grid dropped cells, **only** the declared count
+        // is accepted: a file that wrote values for the defined cells alone is
+        // malformed, and is refused rather than guessed.
+        let holes = scope == AttributeScope::Cells && cell_span != cell_count;
+        let per_number = holes && fits(cell_span, components, values.len());
         let expected = match scope {
             AttributeScope::Points => point_count,
-            AttributeScope::Cells if per_number => cell_span,
+            AttributeScope::Cells if holes => cell_span,
             AttributeScope::Cells => cell_count,
         };
         // The corpus contains a property that declares two values per node and
@@ -860,10 +858,10 @@ pub fn attributes_for(
                     AttributeScope::Points => "point(s)",
                     AttributeScope::Cells => "cell(s)",
                 },
-                if scope == AttributeScope::Cells && cell_span != cell_count {
+                if holes {
                     format!(
                         " (the grid declares {cell_span} cell(s) and {cell_count} of them are drawn; a \
-                         property holds either count)"
+                         property holds one value per declared cell)"
                     )
                 } else {
                     String::new()
