@@ -95,6 +95,20 @@ pub trait RepresentationReader: Send + Sync {
     fn declared_nodes(&self, _representation: &dyn Reflect) -> Option<u64> {
         None
     }
+
+    /// What a reader **assumed or left out** for this representation, in sentences.
+    ///
+    /// A read that succeeds can still be a partial one: a blocked wellbore is drawn as the frame it extends and
+    /// leaves its cells out, a trajectory with no `Geometry` is read vertical from its datum. [`read`](Self::read)
+    /// answers with points and cannot say so; this is the second channel, for what is **not a refusal and not a
+    /// silence**. [`crate::scene::object_of_with`] records the sentences under [`crate::scene::READING_NOTES`] in the
+    /// object's metadata, where every export carries them.
+    ///
+    /// Empty is the ordinary answer: nothing was assumed. It must be cheap to compute and must never fail: a read
+    /// that cannot be made is `read`'s refusal to name, not a note.
+    fn notes(&self, _representation: &dyn Reflect, _source: &dyn ValueSource) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// The readers a build will try, in order.
@@ -166,6 +180,14 @@ impl Readers {
     pub fn declared_nodes(&self, representation: &dyn Reflect) -> Option<u64> {
         self.find(representation.type_info().type_key)
             .and_then(|reader| reader.declared_nodes(representation))
+    }
+
+    /// What the reader of this representation says it assumed or left out - see
+    /// [`RepresentationReader::notes`]. Empty when no reader handles the concept.
+    pub fn notes(&self, representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+        self.find(representation.type_info().type_key)
+            .map(|reader| reader.notes(representation, source))
+            .unwrap_or_default()
     }
 
     /// What each of them is called, in the order they are tried.

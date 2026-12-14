@@ -40,6 +40,12 @@ use crate::source::ValueSource;
 /// object that names no CRS: that case is legal and is not recorded.
 pub const CRS_UNREADABLE: &str = "crs_unreadable";
 
+/// The metadata key under which an object records what its reader **assumed or left out** - a well read vertical
+/// because its file states no geometry, a blocked wellbore drawn without its cells
+/// ([`RepresentationReader::notes`](crate::readers::RepresentationReader::notes)). The value is the sentences,
+/// separated by `"; "`. Absent when the read assumed nothing.
+pub const READING_NOTES: &str = "reading_notes";
+
 /// Which coordinates an exporter wants.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Placement {
@@ -442,6 +448,11 @@ pub fn object_of_with(
     };
     if let Some(why) = crs_unreadable {
         metadata.insert(CRS_UNREADABLE, why);
+    }
+    // What the read assumed or left out: said beside the shape, and not a refusal.
+    let notes = readers.notes(representation, source);
+    if !notes.is_empty() {
+        metadata.insert(READING_NOTES, notes.join("; "));
     }
 
     Ok(SceneObject {

@@ -20,6 +20,15 @@
 //! | `DeviationSurveyRepresentation` (RESQML 2.0.1) | its stations, placed by minimum curvature from its `MdDatum` |
 //! | `UnstructuredGridRepresentation` | cells of explicit faces, faces of explicit nodes |
 //! | `SubRepresentation` | elements picked out of another representation |
+//! | `WellboreFrameRepresentation`, `WellboreMarkerFrameRepresentation`, `SeismicWellboreFrameRepresentation` | the trajectory evaluated at the frame's measured depths |
+//! | `BlockedWellboreRepresentation` | the same, **without the cells the well crosses**; a note says so |
+//! | `PlaneSetRepresentation`, `GridConnectionSetRepresentation` | planes and connection faces |
+//!
+//! What a read **assumed or left out** without refusing - a well read vertical for want of a `Geometry`, a blocked
+//! wellbore drawn without its cells - is said by [`RepresentationReader::notes`], and a scene records it under
+//! [`crate::scene::READING_NOTES`]. An `IjkGridRepresentation` with `IjGaps`, split nodes (`SplitNodes`,
+//! `SplitNodePatch`) or `RadialGridIsComplete` set is refused by that name. The full list is in the book
+//! (`docs/representations.md`).
 //!
 //! A grid with no geometry of its own is not in that list and is not missing
 //! from it: a **local grid** derives its points from its parent's window, which
@@ -1023,6 +1032,9 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         /// `None` here means the concept says nothing a listing could use, and
         /// most of them do not - see [`RepresentationReader::declared_nodes`].
         nodes: Option<fn(&dyn Reflect) -> Option<u64>>,
+        /// What the read assumed or left out, when the concept has something to say
+        /// ([`RepresentationReader::notes`]).
+        notes: Option<fn(&dyn Reflect, &dyn ValueSource) -> Vec<String>>,
     }
 
     impl RepresentationReader for Builtin {
@@ -1038,6 +1050,11 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         fn declared_nodes(&self, representation: &dyn Reflect) -> Option<u64> {
             (self.nodes?)(representation)
         }
+        fn notes(&self, representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+            self.notes
+                .map(|notes| notes(representation, source))
+                .unwrap_or_default()
+        }
     }
 
     macro_rules! reader {
@@ -1045,11 +1062,15 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             reader!($key, $f, None)
         };
         ($key:literal, $f:path, $nodes:expr) => {
+            reader!($key, $f, $nodes, None)
+        };
+        ($key:literal, $f:path, $nodes:expr, $notes:expr) => {
             Box::new(Builtin {
                 name: $key,
                 key: $key,
                 read: $f,
                 nodes: $nodes,
+                notes: $notes,
             }) as Box<dyn RepresentationReader>
         };
     }
@@ -1072,7 +1093,8 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         reader!(
             "WellboreFrameRepresentation",
             crate::well::frame,
-            Some(stated_node_count)
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
         ),
         // A marker frame extends the frame (RESQML 2.0.1 and the 2.2 draft;
         // final 2.2 replaced it by WITSML `WellboreMarker`): the same
@@ -1082,13 +1104,34 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         reader!(
             "WellboreMarkerFrameRepresentation",
             crate::well::frame,
-            Some(stated_node_count)
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
+        ),
+        // A seismic frame (RESQML 2.2) extends the frame the same way: the
+        // same `NodeMd` on the same `Trajectory`, plus the seismic times its
+        // nodes are tied to. The times do not move a node.
+        reader!(
+            "SeismicWellboreFrameRepresentation",
+            crate::well::frame,
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
+        ),
+        // A blocked wellbore (RESQML 2.0.1 and 2.2) extends the frame too: its
+        // nodes are where the well enters and leaves the grid cells it
+        // crosses. It is drawn as that frame, **without the cells**, and says
+        // so (`crate::well::blocked_notes`).
+        reader!(
+            "BlockedWellboreRepresentation",
+            crate::well::frame,
+            Some(stated_node_count),
+            Some(crate::well::blocked_notes)
         ),
         reader!("IjkGridRepresentation", crate::ijk::read),
         reader!(
             "WellboreTrajectoryRepresentation",
             trajectory,
-            Some(trajectory_nodes)
+            Some(trajectory_nodes),
+            Some(crate::well::trajectory_notes)
         ),
         reader!("SubRepresentation", crate::parent::sub_representation),
         reader!(

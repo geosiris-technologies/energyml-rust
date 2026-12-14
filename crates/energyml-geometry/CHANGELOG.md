@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(geometry)* a `BlockedWellboreRepresentation` (RESQML 2.0.1 and 2.2) and a `SeismicWellboreFrameRepresentation` (RESQML 2.2) are read like the `WellboreFrameRepresentation` they extend; a blocked wellbore is drawn without the cells it crosses, and says so
+- *(geometry)* `RepresentationReader::notes` and `scene::READING_NOTES`: what a read assumed or left out without refusing, recorded in the object's metadata; a trajectory with no `Geometry`, and the frames hung on it, say that they are read vertical from their datum
 - *(geometry)* a `WellboreMarkerFrameRepresentation` (RESQML 2.0.1 and the 2.2 draft) is read like the `WellboreFrameRepresentation` it extends: one node per `NodeMd` on its `Trajectory`, same reader and same declared node count
 - *(geometry)* `well::along_hole` and `well::AlongHole`: the one door for the point of a trajectory at a measured depth - its line when it has a `Geometry`, the vertical read from its datum (flagged `is_assumed`) when it has none; `well::frame` places its nodes through it; `well::path_of` keeps refusing the second case
 
