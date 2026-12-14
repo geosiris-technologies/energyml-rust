@@ -1155,10 +1155,27 @@ pub fn of_package(
                 continue;
             }
         };
-        // Not a refusal and not a silence: a package is mostly objects that are
-        // not shapes at all - a CRS, an interpretation, a property - and
-        // listing those as refused would bury the ones that really are.
-        if !geometry::is_supported(object.as_reflect()) {
+        // A package is mostly objects that are not shapes at all - a CRS, an
+        // interpretation, a property - and listing those as refused would bury
+        // the ones that really are: they stay out, silently.
+        //
+        // **A representation is a shape**, though: a type whose name ends in
+        // `Representation` that no reader here reads is a model object that is
+        // *not drawn*, and a caller that never hears of it takes the package
+        // for complete. It is refused, with its type. The reader asked is the
+        // caller's registry, since a reader pushed there makes the type
+        // readable.
+        let type_key = object.as_reflect().type_info().type_key;
+        if !readers.handles(type_key) {
+            if summary.qualified_type.ends_with("Representation") {
+                let info = object.as_reflect().type_info();
+                out.refused.push(format!(
+                    "{}  {}  {}",
+                    summary.uuid,
+                    summary.qualified_type,
+                    Error::unsupported(info.type_key, info.name)
+                ));
+            }
             continue;
         }
         match object_of_with(readers, object.as_reflect(), source, &summary.uri, request.spec) {
