@@ -756,24 +756,78 @@ fn select(
             Ok(compact(points, chosen))
         }
         Cells => {
-            let cells: Vec<[u32; 8]> = geometry
-                .patches
-                .iter()
-                .flat_map(|patch| match &patch.topology {
-                    Topology::Hexahedra { cells, .. } => cells.clone(),
-                    _ => Vec::new(),
-                })
-                .collect();
-            if cells.len() as i64 != available {
+            // **The indices are read in the support's own numbering, holes
+            // included.** RESQML TRG v2.2, §8.9 SubRepresentation (printed page
+            // 246): a sub-representation is "a set of potentially
+            // non-consecutive indices of the topological support of the
+            // representation". An undefined cell is still a cell of that
+            // support: `CellGeometryIsDefined` is "grid metadata" (§5.1, page
+            // 93), and the grid's cell count stays Ni x Nj x Nk. So an index
+            // is a cell *number*, not a position in the drawn cells: the
+            // reader drops the cells it cannot draw (`Topology::Hexahedra`
+            // `index`), and indexing the compacted list would pick the wrong
+            // cell after the first hole.
+            // TODO(verify): the TRG does not state in so many words that the
+            // numbering counts undefined cells; it follows from the grid
+            // keeping its Ni x Nj x Nk cells, and from the corpus indices
+            // never naming an undefined cell.
+            //
+            // One segment per Hexahedra patch: where its numbers start in the
+            // support's numbering, how many numbers it spans, and its topology.
+            // A patch with no `index` spans exactly the cells it draws.
+            let mut segments: Vec<(usize, usize, &Topology)> = Vec::new();
+            let mut spanned = 0usize;
+            for patch in &geometry.patches {
+                if let Topology::Hexahedra {
+                    cells,
+                    dimensions,
+                    index,
+                } = &patch.topology
+                {
+                    let span = if index.is_empty() {
+                        cells.len()
+                    } else {
+                        dimensions.iter().product()
+                    };
+                    segments.push((spanned, span, &patch.topology));
+                    spanned += span;
+                }
+            }
+            if spanned as i64 != available {
                 return Err(Error::malformed(
                     at,
-                    format!(
-                        "a support declaring {available} cell(s) and drawing {}",
-                        cells.len()
-                    ),
+                    format!("a support declaring {available} cell(s) and numbering {spanned}"),
                 ));
             }
-            let chosen: Vec<[u32; 8]> = indices.iter().map(|i| cells[*i as usize]).collect();
+            let mut chosen: Vec<[u32; 8]> = Vec::with_capacity(indices.len());
+            for number in indices {
+                let number = *number as usize;
+                let found = segments
+                    .iter()
+                    .rev()
+                    .find(|(start, _, _)| *start <= number)
+                    .and_then(|(start, _, topology)| {
+                        let position = topology.position_of((number - start) as u32)?;
+                        match topology {
+                            Topology::Hexahedra { cells, .. } => cells.get(position).copied(),
+                            _ => None,
+                        }
+                    });
+                let Some(cell) = found else {
+                    // Refused as a whole rather than drawn without it: a
+                    // sub-representation that quietly lost cells would be a
+                    // different selection than the file states, with no symptom.
+                    return Err(Error::malformed(
+                        at,
+                        format!(
+                            "cell {number} of the support has no geometry (the support marks it \
+                             undefined or no pillar of it is located), so a sub-representation \
+                             naming it cannot be drawn"
+                        ),
+                    ));
+                };
+                chosen.push(cell);
+            }
             let count = chosen.len();
             let mut patch = compact_cells(points, chosen);
             // A sub-representation of cells is not an IJK box any more, so it

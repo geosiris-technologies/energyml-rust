@@ -33,6 +33,7 @@ mod placed_path;
 mod plane;
 mod properties_of;
 mod reference_versions;
+mod subrep_holes;
 mod survey_units;
 mod tube_attributes;
 mod unstructured;
