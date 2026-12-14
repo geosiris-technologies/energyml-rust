@@ -772,27 +772,11 @@ fn select(
             // keeping its Ni x Nj x Nk cells, and from the corpus indices
             // never naming an undefined cell.
             //
-            // One segment per Hexahedra patch: where its numbers start in the
-            // support's numbering, how many numbers it spans, and its topology.
-            // A patch with no `index` spans exactly the cells it draws.
-            let mut segments: Vec<(usize, usize, &Topology)> = Vec::new();
-            let mut spanned = 0usize;
-            for patch in &geometry.patches {
-                if let Topology::Hexahedra {
-                    cells,
-                    dimensions,
-                    index,
-                } = &patch.topology
-                {
-                    let span = if index.is_empty() {
-                        cells.len()
-                    } else {
-                        dimensions.iter().product()
-                    };
-                    segments.push((spanned, span, &patch.topology));
-                    spanned += span;
-                }
-            }
+            // The numbering is the geometry's own: `Geometry::locate_cell` is
+            // the one function that turns a cell number into a position, and
+            // the properties of a grid go through its twin
+            // `Geometry::cell_numbers`.
+            let spanned = geometry.numbering_span();
             if spanned as i64 != available {
                 return Err(Error::malformed(
                     at,
@@ -802,17 +786,12 @@ fn select(
             let mut chosen: Vec<[u32; 8]> = Vec::with_capacity(indices.len());
             for number in indices {
                 let number = *number as usize;
-                let found = segments
-                    .iter()
-                    .rev()
-                    .find(|(start, _, _)| *start <= number)
-                    .and_then(|(start, _, topology)| {
-                        let position = topology.position_of((number - start) as u32)?;
-                        match topology {
-                            Topology::Hexahedra { cells, .. } => cells.get(position).copied(),
-                            _ => None,
-                        }
-                    });
+                let found = geometry.locate_cell(number).and_then(|(patch, position)| {
+                    match &geometry.patches[patch].topology {
+                        Topology::Hexahedra { cells, .. } => cells.get(position).copied(),
+                        _ => None,
+                    }
+                });
                 let Some(cell) = found else {
                     // Refused as a whole rather than drawn without it: a
                     // sub-representation that quietly lost cells would be a

@@ -674,6 +674,16 @@ pub fn attributes_for(
     // Not the triangles of the merged mesh: a per-cell property of an IJK grid
     // has one value per **hexahedron**, and of a polyline set one per line.
     let cell_count = object.geometry.cell_count();
+    // How many cell numbers the grid spans: `cell_count` plus the undefined
+    // cells the reader did not draw. Equal to `cell_count` on any shape that
+    // dropped nothing.
+    let cell_span = object.geometry.numbering_span();
+    let fits = |elements: usize, components: u64, held: usize| {
+        matches!(
+            energyml_domain::property::count_fit(elements as u64, components, held as u64),
+            energyml_domain::property::CountFit::Fits | energyml_domain::property::CountFit::OnePerElement { .. }
+        )
+    };
     // **One line, and only one**: a wellbore frame, whose `intervals` are its
     // segments (RESQML 2.2 Usage Guide §4.2.1, Table 1, p. 38: *"intervals -
     // wellbore frames, column-layer grids"*). Its geometry counts the whole
@@ -799,11 +809,23 @@ pub fn attributes_for(
             }
         }
 
+        let mut components = read.values_per_element().max(1);
+        // **A grid with undefined cells has one value per cell number, not per
+        // drawn cell** (RESQML TRG v2.2, section 5.1, page 93). When the
+        // values fit the numbering and do not fit the drawn cells, they are
+        // gathered onto the drawn cells below, through the same numbering a
+        // sub-representation reads its indices in. A length that fits the
+        // drawn cells is kept as it is (a producer that wrote only the defined
+        // cells), and any other length is refused as before.
+        let per_number = scope == AttributeScope::Cells
+            && cell_span != cell_count
+            && !fits(cell_count, components, values.len())
+            && fits(cell_span, components, values.len());
         let expected = match scope {
             AttributeScope::Points => point_count,
+            AttributeScope::Cells if per_number => cell_span,
             AttributeScope::Cells => cell_count,
         };
-        let mut components = read.values_per_element().max(1);
         // The corpus contains a property that declares two values per node and
         // stores one - the producer ignoring its own
         // `ValueCountPerIndexableElement`. The values are usable as scalars,
@@ -831,15 +853,48 @@ pub fn attributes_for(
             // exists for.
             refused.push(format!(
                 "`{}` has {} value(s) for {expected} {} × {components} component(s); it was not \
-                 attached, because lining it up would put values on elements they do not belong to",
+                 attached, because lining it up would put values on elements they do not belong to{}",
                 read.title.as_deref().unwrap_or(&read.uuid),
                 values.len(),
                 match scope {
                     AttributeScope::Points => "point(s)",
                     AttributeScope::Cells => "cell(s)",
+                },
+                if scope == AttributeScope::Cells && cell_span != cell_count {
+                    format!(
+                        " (the grid declares {cell_span} cell(s) and {cell_count} of them are drawn; a \
+                         property holds either count)"
+                    )
+                } else {
+                    String::new()
                 }
             ));
             continue;
+        }
+        if per_number {
+            // `cell_numbers` is the drawing order's numbers; the value of the
+            // cell numbered `n` is the `n`-th of the property.
+            let width = components as usize;
+            let mut gathered = Vec::with_capacity(cell_count * width);
+            let mut outside = None;
+            for number in object.geometry.cell_numbers() {
+                match values.get(number * width..(number + 1) * width) {
+                    Some(slice) => gathered.extend_from_slice(slice),
+                    None => {
+                        outside = Some(number);
+                        break;
+                    }
+                }
+            }
+            if let Some(number) = outside {
+                refused.push(format!(
+                    "`{}` has {} value(s) and the grid draws a cell numbered {number}, past them; it was not attached",
+                    read.title.as_deref().unwrap_or(&read.uuid),
+                    values.len()
+                ));
+                continue;
+            }
+            values = gathered;
         }
 
         out.push(Attribute {

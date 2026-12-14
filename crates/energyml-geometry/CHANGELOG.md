@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
 
+### Fixed
+
+- *(geometry)* a per-cell property of a grid with undefined cells is attached: its one value per cell number is gathered onto the drawn cells (`Geometry::cell_numbers`, the inverse of `Geometry::locate_cell`, which a sub-representation of cells reads through); a length that is neither the declared nor the drawn cell count is still refused, with both counts
+
 ### Added
 
 - *(geometry)* a `WellboreMarkerFrameRepresentation` (RESQML 2.0.1 and the 2.2 draft) is read like the `WellboreFrameRepresentation` it extends: one node per `NodeMd` on its `Trajectory`, same reader and same declared node count

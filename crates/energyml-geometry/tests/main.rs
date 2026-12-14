@@ -28,6 +28,7 @@ mod faces;
 mod fixtures;
 mod head_portion;
 mod heads;
+mod numbered_properties;
 mod package_scene;
 mod placed_path;
 mod plane;

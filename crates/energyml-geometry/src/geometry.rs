@@ -384,6 +384,24 @@ impl Topology {
         }
     }
 
+    /// How many cell **numbers** this topology spans: the cells of the grid it
+    /// was read from, undefined ones included.
+    ///
+    /// Equal to [`Topology::cell_count`] unless a grid dropped cells, in which
+    /// case it is `Ni x Nj x Nk` (RESQML TRG v2.2, section 5.1, printed page 93:
+    /// `CellGeometryIsDefined` is grid metadata and the grid keeps its cells).
+    /// A per-cell property and a sub-representation both have one value or one
+    /// index per **number**, so both read through this and
+    /// [`Geometry::cell_numbers`] / [`Geometry::locate_cell`].
+    pub fn numbering_span(&self) -> usize {
+        match self {
+            Topology::Hexahedra { dimensions, index, .. } if !index.is_empty() => {
+                dimensions.iter().product()
+            }
+            _ => self.cell_count(),
+        }
+    }
+
     /// Where the cell RESQML numbers `cell` sits in this topology, if it is here.
     ///
     /// `None` for a cell the reader dropped - undefined, or with no located
@@ -448,6 +466,53 @@ impl Geometry {
                 })
             })
             .collect()
+    }
+
+    /// How many cell numbers the patches span, in the numbering their grid
+    /// gave them - [`Topology::numbering_span`] summed. What a per-cell
+    /// property of a grid with undefined cells has one value for, where
+    /// [`Geometry::cell_count`] is only the cells drawn.
+    pub fn numbering_span(&self) -> usize {
+        self.patches.iter().map(|patch| patch.topology.numbering_span()).sum()
+    }
+
+    /// The number of each drawn cell, in drawing order (the order of
+    /// [`Geometry::cell_count`]): patch after patch, `start + cell_at(at)`
+    /// where `start` is where the patch's numbers begin. On a shape with no
+    /// hole this is `0..cell_count`.
+    ///
+    /// The one place a value indexed by number is gathered onto the drawn
+    /// cells: `values[number]` for each entry. [`Geometry::locate_cell`] is its
+    /// inverse.
+    pub fn cell_numbers(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.cell_count());
+        let mut start = 0usize;
+        for patch in &self.patches {
+            let topology = &patch.topology;
+            for at in 0..topology.cell_count() {
+                out.push(start + topology.cell_at(at).unwrap_or(at as u32) as usize);
+            }
+            start += topology.numbering_span();
+        }
+        out
+    }
+
+    /// Where the cell numbered `number` is drawn: the patch, and the position
+    /// in that patch's cells. `None` for a number the shape does not draw
+    /// (undefined cell, or past the end) - an answer, not a failure.
+    pub fn locate_cell(&self, number: usize) -> Option<(usize, usize)> {
+        let mut start = 0usize;
+        for (patch_at, patch) in self.patches.iter().enumerate() {
+            let span = patch.topology.numbering_span();
+            if number < start + span {
+                return patch
+                    .topology
+                    .position_of((number - start) as u32)
+                    .map(|position| (patch_at, position));
+            }
+            start += span;
+        }
+        None
     }
 
     /// Total number of **cells**, whatever kind of cell this shape has.
