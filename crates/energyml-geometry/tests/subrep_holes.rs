@@ -12,8 +12,6 @@
 //! The grid is built here: 2 x 2 x 1 cells, 3 x 3 pillars over 2 levels, every
 //! cell a box of 100 x 50 x 200 whose corners say which cell it is.
 
-use std::collections::HashMap;
-
 use energyml_core::registry::DynObject;
 use energyml_core::value::{FieldValue, Reflect, Scalar};
 use energyml_domain::source::{ArraySource, ObjectSource};
