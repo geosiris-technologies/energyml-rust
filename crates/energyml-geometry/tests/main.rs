@@ -32,6 +32,7 @@ mod numbered_properties;
 mod package_scene;
 mod placed_path;
 mod plane;
+mod polyline_closed;
 mod properties_of;
 mod reference_versions;
 mod subrep_holes;

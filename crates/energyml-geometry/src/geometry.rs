@@ -1357,9 +1357,19 @@ fn polyline(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
     for (index, patch) in patches_of(representation, NODE_PATCH).into_iter().enumerate() {
         let at = format!("NodePatch[{index}]");
         let points = patch_points(&patch, source, &at)?;
-        // One patch is one run of consecutive nodes. `IsClosed` says whether
-        // the last joins the first, and it is left to the caller - see
-        // `Topology::Polylines`.
+        // One patch is one run of consecutive nodes, and `IsClosed` says
+        // whether the last joins the first (RESQML TRG v2.2, section 11.15,
+        // printed page 284). It is the object's, not the patch's: every patch
+        // of the polyline carries it. A ring whose last node already repeats
+        // its first gets a zero-length closing segment, which is harmless.
+        //
+        // `IsClosed` is a required boolean in both schema versions, so an
+        // absent element cannot be told from `false` once parsed; the reader
+        // only states what the object holds.
+        let closed = matches!(
+            representation.field_ignore_case("IsClosed"),
+            Some(energyml_core::value::FieldValue::Scalar(energyml_core::value::Scalar::Bool(true)))
+        );
         let length = points.len() as u32;
         let start = node_offset;
         node_offset += points.len();
@@ -1368,7 +1378,7 @@ fn polyline(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
             node_offset: start,
             points,
             topology: Topology::Polylines(vec![length]),
-            closed: Vec::new(),
+            closed: vec![closed],
         });
     }
     Ok(out)
