@@ -623,7 +623,21 @@ pub(crate) fn sub_representation(
     representation: &dyn Reflect,
     source: &dyn ValueSource,
 ) -> Result<Vec<Patch>> {
+    sub_noted(representation, source).map(|(patches, _)| patches)
+}
+
+/// What a read of a sub-representation left out, in sentences ([`crate::readers::RepresentationReader::notes`]):
+/// the cells it names that have no geometry in the support. The read is made again to count them, and a read that
+/// fails says nothing here (its refusal is the answer).
+pub(crate) fn sub_notes(representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+    sub_noted(representation, source)
+        .map(|(_, notes)| notes)
+        .unwrap_or_default()
+}
+
+fn sub_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<(Vec<Patch>, Vec<String>)> {
     let at = "SubRepresentation";
+    let mut notes: Vec<String> = Vec::new();
     // 2.2 carries these on the object, 2.0.1 on the patch. Read both here and
     // let each patch prefer its own.
     let object_element = field_text(representation, "IndexableElement");
@@ -711,13 +725,14 @@ pub(crate) fn sub_representation(
             ))));
         };
 
-        let mut patch = select(support.as_reflect(), element, &indices, source, &where_)?;
+        let (mut patch, note) = select(support.as_reflect(), element, &indices, source, &where_)?;
+        notes.extend(note);
         patch.index = index;
         patch.node_offset = offset;
         offset += patch.points.len();
         out.push(patch);
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 /// The chosen elements of a support, as a patch of its own.
@@ -727,7 +742,7 @@ fn select(
     indices: &[i64],
     source: &dyn ValueSource,
     at: &str,
-) -> Result<Patch> {
+) -> Result<(Patch, Option<String>)> {
     use energyml_domain::property::IndexableElement::*;
 
     // The support's own count for this element, which is what the indices are
@@ -745,16 +760,19 @@ fn select(
     let (points, triangles) = geometry.merged();
 
     match element {
-        Nodes => Ok(Patch {
-            index: 0,
-            node_offset: 0,
-            points: indices.iter().map(|i| points[*i as usize]).collect(),
-            topology: Topology::Points,
-            closed: Vec::new(),
-        }),
+        Nodes => Ok((
+            Patch {
+                index: 0,
+                node_offset: 0,
+                points: indices.iter().map(|i| points[*i as usize]).collect(),
+                topology: Topology::Points,
+                closed: Vec::new(),
+            },
+            None,
+        )),
         Triangles => {
             let chosen: Vec<[u32; 3]> = indices.iter().map(|i| triangles[*i as usize]).collect();
-            Ok(compact(points, chosen))
+            Ok((compact(points, chosen), None))
         }
         Cells => {
             // **The indices are read in the support's own numbering, holes
@@ -785,6 +803,12 @@ fn select(
                 ));
             }
             let mut chosen: Vec<[u32; 8]> = Vec::with_capacity(indices.len());
+            // **A cell with no geometry is left out, and said.** A sub-representation covers a region of the model,
+            // inactive cells included (a compartment names cells the grid marks undefined by the thousand), so
+            // naming one is not a fault of the file; and a cell with no geometry has nothing to draw, so leaving it
+            // out draws nothing false. What the file names and what is drawn differ, and the note counts the
+            // difference. Only a selection **none** of whose cells has a geometry is refused.
+            let mut left_out: Vec<usize> = Vec::new();
             for number in indices {
                 let number = *number as usize;
                 let found = geometry.locate_cell(number).and_then(|(patch, position)| {
@@ -793,21 +817,32 @@ fn select(
                         _ => None,
                     }
                 });
-                let Some(cell) = found else {
-                    // Refused as a whole rather than drawn without it: a
-                    // sub-representation that quietly lost cells would be a
-                    // different selection than the file states, with no symptom.
-                    return Err(Error::malformed(
-                        at,
-                        format!(
-                            "cell {number} of the support has no geometry (the support marks it \
-                             undefined or no pillar of it is located), so a sub-representation \
-                             naming it cannot be drawn"
-                        ),
-                    ));
-                };
-                chosen.push(cell);
+                match found {
+                    Some(cell) => chosen.push(cell),
+                    None => left_out.push(number),
+                }
             }
+            if chosen.is_empty() && !left_out.is_empty() {
+                return Err(Error::malformed(
+                    at,
+                    format!(
+                        "none of the {} cell(s) named has a geometry in the support (the support marks them \
+                         undefined or no pillar of them is located), so there is nothing to draw",
+                        left_out.len()
+                    ),
+                ));
+            }
+            let note = (!left_out.is_empty()).then(|| {
+                let first: Vec<String> = left_out.iter().take(5).map(|n| n.to_string()).collect();
+                format!(
+                    "{at}: {} of the {} cells named have no geometry in the support (undefined or unlocated) and \
+                     are not drawn (first: {}{})",
+                    left_out.len(),
+                    indices.len(),
+                    first.join(", "),
+                    if left_out.len() > first.len() { ", ..." } else { "" }
+                )
+            });
             let count = chosen.len();
             let mut patch = compact_cells(points, chosen);
             // A sub-representation of cells is not an IJK box any more, so it
@@ -826,7 +861,7 @@ fn select(
                 },
                 other => other,
             };
-            Ok(patch)
+            Ok((patch, note))
         }
         other => Err(Error::unsupported(
             "a sub-representation of an element with no geometry here",

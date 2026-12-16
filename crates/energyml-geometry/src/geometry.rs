@@ -1140,7 +1140,12 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             Some(trajectory_nodes),
             Some(crate::well::trajectory_notes)
         ),
-        reader!("SubRepresentation", crate::parent::sub_representation),
+        reader!(
+            "SubRepresentation",
+            crate::parent::sub_representation,
+            None,
+            Some(crate::parent::sub_notes)
+        ),
         reader!(
             "UnstructuredGridRepresentation",
             crate::unstructured::read,

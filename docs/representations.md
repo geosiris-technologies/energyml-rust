@@ -35,6 +35,10 @@ the object's metadata under `reading_notes` (every export carries it):
   cell with no corner at its parent node, or, for points appended to `Points`, a point off the
   coordinate line of its parent node) is **not applied**, whole, and the note names it; more than
   half of the split nodes in that state is refused (see Refused by name);
+- a `SubRepresentation` of cells that names cells with no geometry in its support (marked
+  undefined, or with no located pillar) is drawn **without them**: it covers a region of the model,
+  inactive cells included, and a cell with no geometry has nothing to draw. The note counts them and
+  gives the first numbers; a selection none of whose cells has a geometry is refused;
 - a blocked wellbore is drawn as the frame it extends (RESQML Technical Reference Guide
   2.2, `BlockedWellboreRepresentation`, section 12.1, p. 297); the grid cells it crosses are
   not drawn.

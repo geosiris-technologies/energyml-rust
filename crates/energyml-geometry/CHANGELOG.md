@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- *(geometry)* a `SubRepresentation` of cells that names cells with no geometry in its support (undefined or unlocated) is drawn without them and a note counts them, where it was refused whole; one none of whose cells has a geometry is still refused
+
 - *(geometry)* an `IjkGridRepresentation` with `IjGaps` or with `RadialGridIsComplete` true is refused by that name, where both were refused by a count of points that accused the file
 - *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
 

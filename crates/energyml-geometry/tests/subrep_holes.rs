@@ -241,24 +241,44 @@ fn a_number_after_a_hole_is_not_its_position() {
     assert_eq!(drawn_corners(&found), vec![corners_of(2)]);
 }
 
-/// A sub-representation naming the undefined cell is refused, by its number.
+/// A sub-representation naming undefined cells is **drawn without them**, and a note counts them: a compartment covers
+/// a region of the model, inactive cells included, so naming one is not a fault of the file, and a cell with no
+/// geometry has nothing to draw.
 ///
-/// To break it: make the lookup in `select` return a cell for a number the
-/// support dropped (for instance `.unwrap_or(0)`); the object is then drawn
-/// with a wrong cell and this test fails.
+/// Cell 1 is undefined; the cells `[0, 1, 3]` are named: two are drawn (0 and 3), one is left out.
+///
+/// To break it: refuse the whole object again when one cell has no geometry (in `select`, return the error for the first
+/// cell left out): the object is then an error and this fails. Or drop the note (`note` in `select`).
 #[test]
-fn naming_an_undefined_cell_is_refused_by_its_number() {
+fn naming_an_undefined_cell_draws_the_others_and_says_so() {
     let store = Store {
         flags: Some(vec![1, 0, 1, 1]),
-        picked: vec![0, 1],
+        picked: vec![0, 1, 3],
+    };
+    let sub = cells_of_grid(&store.picked);
+    let found = geometry::of(&sub, &store).expect("the cells that have a geometry are drawn");
+    assert_eq!(drawn_corners(&found), vec![corners_of(0), corners_of(3)]);
+    let notes = energyml_geometry::Readers::builtin().notes(&sub, &store);
+    assert!(
+        notes.iter().any(|note| note.contains("1 of the 3 cells named have no geometry")
+            && note.contains("first: 1")),
+        "{notes:?}"
+    );
+}
+
+/// A selection **none** of whose cells has a geometry is refused, by what it holds.
+///
+/// To break it: drop the `chosen.is_empty()` refusal in `select`: an empty patch is returned and this fails.
+#[test]
+fn naming_only_undefined_cells_is_refused() {
+    let store = Store {
+        flags: Some(vec![1, 0, 1, 1]),
+        picked: vec![1],
     };
     let error = geometry::of(&cells_of_grid(&store.picked), &store)
         .unwrap_err()
         .to_string();
-    assert!(
-        error.contains("cell 1 of the support has no geometry"),
-        "the refusal should name the cell and the reason: {error}"
-    );
+    assert!(error.contains("none of the 1 cell(s) named has a geometry"), "{error}");
 }
 
 /// An index past the grid is still refused as before.
