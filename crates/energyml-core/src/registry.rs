@@ -13,6 +13,7 @@ use std::collections::HashMap;
 use quick_xml::events::BytesStart;
 
 use crate::error::{Error, Result};
+use crate::growing::{GrowingCatalogue, GrowingFacet};
 use crate::identifiers::QualifiedType;
 use crate::identity::{ObjectKey, VersionRef, parse_content_type, parse_qualified_type};
 use crate::naming;
@@ -121,6 +122,10 @@ pub struct Registry {
     /// The containment and reference tables of the registered crates. See
     /// [`Registry::register_relations`].
     relations: RelationsIndex,
+    /// The growing data object types among the registered ones, computed on
+    /// first use and dropped by every [`Registry::register`]. See
+    /// [`Registry::growing`].
+    growing: std::sync::OnceLock<GrowingCatalogue>,
 }
 
 /// One schema version that exists but is not registered in this build.
@@ -271,6 +276,8 @@ impl Registry {
     /// is decided by the reader, over ordered candidates, not by whoever called
     /// `register` last.
     pub fn register(&mut self, entry: TypeEntry) {
+        // A new type may be a growing one: the catalogue is computed again.
+        self.growing = std::sync::OnceLock::new();
         let idx = self.entries.len();
         let info = entry.info;
         self.entries.push(entry);
@@ -484,6 +491,42 @@ impl Registry {
     /// ones that are never children.
     pub fn top_level_types(&self) -> impl Iterator<Item = &'static TypeInfo> + '_ {
         self.entries.iter().map(|e| e.info).filter(|i| i.is_top_level)
+    }
+
+    /// Every growing data object type among the registered ones, derived from
+    /// their metadata on first use (see [`crate::growing`]).
+    ///
+    /// Nothing lists the growing types by hand: registering a new generated
+    /// crate is all it takes for its growing types to appear here.
+    pub fn growing_catalogue(&self) -> &GrowingCatalogue {
+        self.growing
+            .get_or_init(|| GrowingCatalogue::from_types(self.top_level_types()))
+    }
+
+    /// **The one question about growing data objects**: is the type this
+    /// qualified type names (`witsml21.Trajectory`) a growing data object, and if
+    /// so, what are its parts and how are they indexed?
+    ///
+    /// - `Ok(Some(_))`: it is one;
+    /// - `Ok(None)`: it is a known type that is not one (`witsml21.Well`, or any
+    ///   WITSML 2.0 type, whose schema has no `AbstractGrowingObject`);
+    /// - an error: the qualified type names no registered type
+    ///   ([`Error::UnknownType`], or [`Error::VersionAbsent`] for a version this
+    ///   build does not compile), or a growing type this build cannot resolve,
+    ///   with the reason.
+    pub fn growing(&self, qualified_type: &str) -> Result<Option<&GrowingFacet>> {
+        let Some(entry) = self.by_qualified_type(qualified_type) else {
+            return Err(match self.absent_qualified_type(qualified_type) {
+                Some(why) => Error::VersionAbsent(why.to_string()),
+                None => Error::UnknownType(qualified_type.to_string()),
+            });
+        };
+        self.growing_catalogue().of(entry.info)
+    }
+
+    /// [`Registry::growing`] for a type already in hand.
+    pub fn growing_of(&self, info: &TypeInfo) -> Result<Option<&GrowingFacet>> {
+        self.growing_catalogue().of(info)
     }
 
     /// Add the relations tables of one generated crate: for each of its
