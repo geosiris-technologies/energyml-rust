@@ -31,6 +31,7 @@
 //! | [`along_md`] | where an MD falls between the nodes, and what the value is there |
 //! | [`component_axes`] | what each component of a vector property stands for |
 //! | [`activity`] | what an activity did, with which parameters, and what its template says of them |
+//! | [`growing`] | where a part of a growing object sits, the object split into its header and parts and back, and the parts an index range covers |
 //!
 //! # The rule the whole crate follows
 //!
@@ -97,6 +98,9 @@ pub mod forest;
 pub mod frame_values;
 pub mod geolts;
 pub mod geolts_rank;
+/// Growing data objects (a WITSML 2.1 `Trajectory` and its stations): the index
+/// of a part, split and compose, and the selection by index range.
+pub mod growing;
 /// What an object inherits, by which path - the order of ADR-0009, over the
 /// package index.
 pub mod inherit;

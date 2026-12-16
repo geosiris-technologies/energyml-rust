@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- *(domain)* `growing`: the index of a part of a growing data object read by its type (`part_index`, a point or an interval with its unit and datum), a part refused by name when it is not of its object's part type or disagrees with its header's unit or datum (`check_part`), `split` and `compose` between an object and its header and parts (parts ordered by index, ties kept in the order given), and the selection of a `ByRange` request with or without `includeOverlappingIntervals` (ETP 1.2 section 11.2.2.1)
+
 ## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-domain-v0.4.0...energyml-domain-v0.5.0) - 2026-12-03
 
 ### Added
