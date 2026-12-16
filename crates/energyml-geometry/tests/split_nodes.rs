@@ -28,18 +28,21 @@
 //! Two split nodes, numbered after those 14: node 14 and node 15.
 //!
 //! ```text
-//! node 14 = split of node 8  = (level 1, line 1), the pillar at (100, 0): cells 0 and 1 (shared), at (100, 0, 260)
-//! node 15 = split of node 6  = (level 0, line 6), the split line:          cell 1 only,           at (110, 50, -30)
+//! node 14 = split of node 8  = (level 1, line 1), the pillar at (100, 0): cells 0 and 1 (shared), at (100, 0, 150)
+//! node 15 = split of node 6  = (level 0, line 6), the split line:          cell 1 only,           at (110, 50, 120)
 //! ```
 //!
 //! Corners of a cell, top then bottom, from the pillars (i, j), (i+1, j), (i+1, j+1), (i, j+1):
 //!
 //! ```text
 //! cell 0 (column 0, lines 0 1 4 3):  top    (0,0,0)   (100,0,0)   (100,50,0)   (0,50,0)
-//!                                    bottom (0,0,200) N14=(100,0,260) (100,50,200) (0,50,200)
-//! cell 1 (column 1, lines 1 2 5 6):  top    (100,0,0) (200,0,0)   (200,50,0)   N15=(110,50,-30)
-//!                                    bottom N14=(100,0,260) (200,0,200) (200,50,200) (110,50,200)
+//!                                    bottom (0,0,200) N14=(100,0,150) (100,50,200) (0,50,200)
+//! cell 1 (column 1, lines 1 2 5 6):  top    (100,0,0) (200,0,0)   (200,50,0)   N15=(110,50,120)
+//!                                    bottom N14=(100,0,150) (200,0,200) (200,50,200) (110,50,200)
 //! ```
+//!
+//! Each split-node point is on the coordinate line of its parent node: node 14 on line 1 (x, y = 100, 0; z between 0 and
+//! 200), node 15 on line 6 (x, y = 110, 50).
 //!
 //! Cell 0 has no corner on line 6, so it keeps the pillar 4 of the regular lattice.
 
@@ -74,6 +77,8 @@ struct Case {
     placement: Placement,
     /// Points left out of the end of the array that holds the split-node points.
     missing: usize,
+    /// Split-node points put somewhere else than on the line of their parent: `(split node, point)`.
+    moved: Vec<(usize, [f64; 3])>,
     /// Whether the patch also carries `SplitFaces` (nothing in them is read).
     faces: bool,
 }
@@ -84,12 +89,12 @@ fn both_nodes() -> Vec<Node> {
         Node {
             parent: 8,
             cells: vec![0, 1],
-            at: [100.0, 0.0, 260.0],
+            at: [100.0, 0.0, 150.0],
         },
         Node {
             parent: 6,
             cells: vec![1],
-            at: [110.0, 50.0, -30.0],
+            at: [110.0, 50.0, 120.0],
         },
     ]
 }
@@ -99,6 +104,7 @@ fn case(placement: Placement) -> Case {
         nodes: both_nodes(),
         placement,
         missing: 0,
+        moved: Vec::new(),
         faces: false,
     }
 }
@@ -151,6 +157,9 @@ fn integers(path: &'static str, values: Vec<i64>) -> (&'static str, ArrayValues,
 
 fn arrays(case: &Case) -> Arrays {
     let mut nodes: Vec<[f64; 3]> = case.nodes.iter().map(|node| node.at).collect();
+    for (split, at) in &case.moved {
+        nodes[*split] = *at;
+    }
     let mut on_lines = line_nodes();
     let cut = |points: &mut Vec<[f64; 3]>| points.truncate(points.len() - case.missing);
     let mut out = Vec::new();
@@ -288,7 +297,7 @@ fn cell_0() -> Corners {
         [100.0, 50.0, 0.0],
         [0.0, 50.0, 0.0],
         [0.0, 0.0, 200.0],
-        [100.0, 0.0, 260.0],
+        [100.0, 0.0, 150.0],
         [100.0, 50.0, 200.0],
         [0.0, 50.0, 200.0],
     ])
@@ -300,8 +309,8 @@ fn cell_1() -> Corners {
         [100.0, 0.0, 0.0],
         [200.0, 0.0, 0.0],
         [200.0, 50.0, 0.0],
-        [110.0, 50.0, -30.0],
-        [100.0, 0.0, 260.0],
+        [110.0, 50.0, 120.0],
+        [100.0, 0.0, 150.0],
         [200.0, 0.0, 200.0],
         [200.0, 50.0, 200.0],
         [110.0, 50.0, 200.0],
@@ -448,14 +457,14 @@ mod v201 {
     /// One split node, at the parent node 8, listing cell 0 alone: cell 1 has a corner at node 8 too and keeps it.
     ///
     /// Break it: replace the parent node in every cell that has it, whatever `CellsPerSplitNode` says (in the cell
-    /// loop, test `node.contains(&parent)` instead of the list of the cell): cell 1 moves to (100,0,260).
+    /// loop, test `node.contains(&parent)` instead of the list of the cell): cell 1 moves to (100,0,150).
     #[test]
     fn a_cell_that_is_not_listed_keeps_its_parent_node() {
         let mut one = case(Placement::Additional);
         one.nodes = vec![Node {
             parent: 8,
             cells: vec![0],
-            at: [100.0, 0.0, 260.0],
+            at: [100.0, 0.0, 150.0],
         }];
         let found = draw(&one).expect("the grid is drawn");
         let (corners, _) = drawn(&found);
@@ -539,6 +548,60 @@ mod v201 {
         assert_eq!(drawn(&found).0, vec![cell_0(), cell_1()]);
         let notes = Readers::builtin().notes(&grid(&with_faces), &arrays(&with_faces));
         assert!(notes.iter().any(|note| note.contains("`SplitFaces`")), "{notes:?}");
+    }
+
+    /// The fallback layout is **proved at run time**: each point at the end of `Points` must lie on the coordinate line
+    /// of its parent node (here both do: 0 away, against a threshold of 1 % of the line, 2 for a line of 200), and then
+    /// no note of deviation is made.
+    ///
+    /// Break it: make `off_line` return every split node as off the line, and the grid is refused.
+    #[test]
+    fn points_on_their_lines_make_no_note_of_deviation() {
+        let appended = case(Placement::Appended);
+        assert!(draw(&appended).is_ok());
+        let notes = Readers::builtin().notes(&grid(&appended), &arrays(&appended));
+        assert!(
+            !notes.iter().any(|note| note.contains("not on the coordinate line")),
+            "{notes:?}"
+        );
+    }
+
+    /// Points that are far from their lines (moved, or swapped: node 14 at the place of node 15 and the other way) are
+    /// not the split nodes of this grid: the layout is not understood, and the grid is refused by name.
+    ///
+    /// Break it: make `off_line` return nothing (or take a threshold of 1e9): the grid is drawn at wrong corners.
+    #[test]
+    fn points_off_their_lines_are_refused_by_name() {
+        let message = "do not lie on the coordinate lines of their parent nodes";
+        let mut far = case(Placement::Appended);
+        far.moved = vec![(0, [5000.0, 5000.0, 5000.0]), (1, [5000.0, 5000.0, 5000.0])];
+        assert!(said(draw(&far)).contains(message));
+
+        let mut swapped = case(Placement::Appended);
+        swapped.moved = vec![(0, [110.0, 50.0, 120.0]), (1, [100.0, 0.0, 150.0])];
+        assert!(said(draw(&swapped)).contains(message));
+
+        // The points of `AdditionalGridPoints` are the standard's own place and are not measured.
+        let mut standard = case(Placement::Additional);
+        standard.moved = far.moved.clone();
+        assert!(draw(&standard).is_ok());
+    }
+
+    /// One point of two off its line is drawn, and a note counts it (with the first indices).
+    ///
+    /// Break it: refuse as soon as one point is off (`>=` for `>` in the test of the half), or drop the note.
+    #[test]
+    fn one_point_off_its_line_is_read_with_a_note() {
+        let mut one = case(Placement::Appended);
+        one.moved = vec![(1, [5000.0, 5000.0, 5000.0])];
+        assert!(draw(&one).is_ok());
+        let notes = Readers::builtin().notes(&grid(&one), &arrays(&one));
+        assert!(
+            notes
+                .iter()
+                .any(|note| note.contains("1 of the 2 split-node points") && note.contains("split node 1")),
+            "{notes:?}"
+        );
     }
 }
 
@@ -658,12 +721,12 @@ mod v22 {
         one.nodes = vec![Node {
             parent: 8,
             cells: vec![0],
-            at: [100.0, 0.0, 260.0],
+            at: [100.0, 0.0, 150.0],
         }];
         let found = draw(&one).expect("the grid is drawn");
         let (corners, _) = drawn(&found);
         assert!(corners[1].contains(&[100.0, 0.0, 200.0]), "{:?}", corners[1]);
-        assert!(corners[0].contains(&[100.0, 0.0, 260.0]), "{:?}", corners[0]);
+        assert!(corners[0].contains(&[100.0, 0.0, 150.0]), "{:?}", corners[0]);
     }
 
     /// Break it: see `v201::a_point_missing_is_still_refused_by_the_count`.

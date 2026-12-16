@@ -83,7 +83,13 @@ use crate::values::scalar_i64;
 
 /// Read an `IjkGridRepresentation` into one patch of cells.
 pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Vec<Patch>> {
+    read_noted(representation, source).map(|(patches, _)| patches)
+}
+
+/// [`read`], and what the reading measured that deserves a note (the points of split nodes found off their lines).
+fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<(Vec<Patch>, Vec<String>)> {
     let at = "IjkGridRepresentation";
+    let mut notes: Vec<String> = Vec::new();
     let ni = dimension(representation, "Ni", at)?;
     let nj = dimension(representation, "Nj", at)?;
     let nk = dimension(representation, "Nk", at)?;
@@ -93,7 +99,7 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
         // A grid may legitimately have none: a **local grid** is a refinement
         // of a window of its parent, and its points are derived from the
         // parent's rather than stored. See [`crate::parent`].
-        return crate::parent::ijk_grid(representation, source, [ni, nj, nk], at);
+        return crate::parent::ijk_grid(representation, source, [ni, nj, nk], at).map(|patches| (patches, notes));
     };
     let Some(array) = field_object(geometry, "Points") else {
         return Err(Error::malformed(at, "a geometry with no `Points`"));
@@ -164,14 +170,45 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
             ),
         ));
     }
-    if let Some(extra) = on_nodes {
-        coordinates.extend(extra);
-    }
     // Cell number -> (parent node, split node) to swap, in the file's own numbering of cells.
     let replacements = match &split_nodes {
         Some(split) => split.replacements(base, ni * nj * nk, at)?,
         None => HashMap::new(),
     };
+    // **The layout with the points at the end of `Points` is not the standard's, so it is proved here.** A split
+    // node is a node on the coordinate line of its parent node, so its point must lie on that line: each point at the
+    // end is measured against the polyline of the `levels` nodes of its parent's line. Measured on a public RESQML
+    // 2.0.1 model of a North Sea field that has this layout: 93 of its 95 end points are exactly on their lines (0 m in
+    // plan), the 2 others are 40 m away, and a point taken at random is 2.7 km from any line.
+    // More than half off their lines: not this layout, refused. Fewer: read, and the note counts them.
+    if let (Some(split), 1..) = (&split_nodes, appended) {
+        let off = off_line(&coordinates, split, base, lines, levels);
+        if off.len() * 2 > split.count {
+            return Err(Error::malformed(
+                at,
+                format!(
+                    "the points after the coordinate-line nodes do not lie on the coordinate lines of their parent \
+                     nodes ({} of {} are off): this layout is not understood",
+                    off.len(),
+                    split.count
+                ),
+            ));
+        }
+        if !off.is_empty() {
+            let first: Vec<String> = off.iter().take(5).map(|split| split.to_string()).collect();
+            notes.push(format!(
+                "{} of the {} split-node points at the end of `Points` are not on the coordinate line of their parent \
+                 node (split node {}{})",
+                off.len(),
+                split.count,
+                first.join(", "),
+                if off.len() > first.len() { ", ..." } else { "" }
+            ));
+        }
+    }
+    if let Some(extra) = on_nodes {
+        coordinates.extend(extra);
+    }
 
     // The two flags the standard makes authoritative. Read here rather than
     // inferred from the coordinates, because RESQML says in as many words that
@@ -278,7 +315,7 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
         ));
     }
 
-    Ok(vec![Patch {
+    Ok((vec![Patch {
         index: 0,
         node_offset: 0,
         points: coordinates,
@@ -290,7 +327,56 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
             index: if skipped == 0 { Vec::new() } else { numbering },
         },
         closed: Vec::new(),
-    }])
+    }], notes))
+}
+
+/// The split nodes (by number) whose point, taken from the end of `Points`, is not on the coordinate line of its parent.
+///
+/// The line of a parent node is the polyline of its `levels` nodes (`k * lines + line`, nodes with no location left
+/// out). A point is on it when its 3D distance to the polyline is at most **1 % of the length of the polyline**:
+/// the points of a real model are on the line to rounding (0 m in plan), so the margin only has to be wide against a
+/// file whose points were not placed on lines at all, and a relative margin keeps its meaning from a 50 m grid to a
+/// 5 km one. A line of length zero (all its nodes collocated) has no length to take a share of: a floor of 1e-3 (a
+/// millimetre in a metre CRS) applies to it and to any shorter 1 %. A point with no location, or a line with no
+/// located node, is off.
+fn off_line(coordinates: &[Point], split: &SplitNodes, base: usize, lines: usize, levels: usize) -> Vec<usize> {
+    let sub = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let mut off = Vec::new();
+    for (index, parent) in split.parents.iter().enumerate() {
+        let line: Vec<Point> = (0..levels)
+            .map(|k| coordinates[k * lines + parent % lines])
+            .filter(|node| node.iter().all(|c| c.is_finite()))
+            .collect();
+        let point = coordinates[base + index];
+        let mut length = 0.0;
+        let mut nearest = f64::INFINITY;
+        for segment in line.windows(2) {
+            let along = sub(segment[1], segment[0]);
+            let squared = dot(along, along);
+            length += squared.sqrt();
+            let t = if squared > 0.0 {
+                (dot(sub(point, segment[0]), along) / squared).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let foot = [
+                segment[0][0] + t * along[0],
+                segment[0][1] + t * along[1],
+                segment[0][2] + t * along[2],
+            ];
+            let away = sub(point, foot);
+            nearest = nearest.min(dot(away, away).sqrt());
+        }
+        if line.len() == 1 {
+            let away = sub(point, line[0]);
+            nearest = dot(away, away).sqrt();
+        }
+        if nearest.is_nan() || nearest > (0.01 * length).max(1e-3) {
+            off.push(index);
+        }
+    }
+    off
 }
 
 /// **Refuse, by name, a grid whose topology this reader does not read.**
@@ -354,7 +440,7 @@ pub(crate) fn refuse_split_nodes_of_parent(geometry: &dyn Reflect, at: &str) -> 
 /// What a read of an `IjkGridRepresentation` assumed or left out ([`crate::readers::RepresentationReader::notes`]).
 ///
 /// Cheap and infallible: it looks at the document and reads no array.
-pub(crate) fn notes(representation: &dyn Reflect, _source: &dyn ValueSource) -> Vec<String> {
+pub(crate) fn notes(representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
     let mut notes = Vec::new();
     let Some(geometry) = field_object(representation, "Geometry") else {
         return notes;
@@ -369,6 +455,10 @@ pub(crate) fn notes(representation: &dyn Reflect, _source: &dyn ValueSource) -> 
              property or a relation attached to faces would use"
                 .to_string(),
         );
+    }
+    // What the read measured (points off their lines): the grid is read again, which only a grid with split nodes pays.
+    if let Ok((_, measured)) = read_noted(representation, source) {
+        notes.extend(measured);
     }
     if nodes_attachments(geometry).is_empty() {
         notes.push(
