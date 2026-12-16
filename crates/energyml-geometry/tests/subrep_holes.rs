@@ -310,3 +310,83 @@ fn a_grid_without_a_hole_reads_its_indices_as_before() {
     let found = geometry::of(&cells_of_grid(&store.picked), &store).expect("a whole grid");
     assert_eq!(drawn_corners(&found), vec![corners_of(1), corners_of(3)]);
 }
+
+/// A per-cell property of a sub-representation has **one value per named cell**, in the order of its indices
+/// (Technical Usage Guide v2.2, section 4.4, printed page 40, and section 4.2.2, page 56: the first dimension of a
+/// property's values is "the number of elements in the representation"). With cell 1 of `[0, 1, 3]` undefined, the
+/// drawn cells are the first and the third of the three named, so they take the first and the third value.
+mod property_on_a_partial_subrepresentation {
+    use super::*;
+    use energyml_domain::source::NoObjects;
+    use energyml_eml_2_3::{DataObjectReference as Reference, FloatingPointXmlArray, IndexableElement};
+    use energyml_geometry::AttributeScope;
+    use energyml_geometry::scene::{self, SceneObject};
+    use energyml_resqml_2_2::{AbstractValueArray, ContinuousProperty};
+
+    const SUB: &str = "55555555-5555-5555-5555-555555555555";
+
+    fn scene_of(sub: &energyml_geometry::Geometry) -> SceneObject {
+        SceneObject {
+            uuid: SUB.to_string(),
+            uri: format!("eml:///resqml201.SubRepresentation({SUB})"),
+            title: String::new(),
+            qualified_type: "resqml201.SubRepresentation".to_string(),
+            geometry: sub.clone(),
+            crs: None,
+            interpretation: None,
+            feature: None,
+            metadata: Default::default(),
+            attributes: Vec::new(),
+        }
+    }
+
+    fn property(values: Vec<f64>) -> ContinuousProperty {
+        ContinuousProperty {
+            uuid: "dddddddd-dddd-4ddd-8ddd-dddddddddddd".to_string(),
+            supporting_representation: Reference {
+                uuid: SUB.to_string(),
+                ..Default::default()
+            },
+            indexable_element: IndexableElement::Cells,
+            value_count_per_indexable_element: vec![1],
+            values_for_patch: vec![AbstractValueArray::FloatingPointXmlArray(FloatingPointXmlArray {
+                count_per_value: 1,
+                values,
+                ..Default::default()
+            })],
+            ..Default::default()
+        }
+    }
+
+    fn drawn_sub() -> energyml_geometry::Geometry {
+        let store = Store {
+            flags: Some(vec![1, 0, 1, 1]),
+            picked: vec![0, 1, 3],
+        };
+        geometry::of(&cells_of_grid(&store.picked), &store).expect("two of the three are drawn")
+    }
+
+    /// Three values for the three named cells: the drawn cells (named 0 and 2) take 10 and 30, not 10 and 20.
+    ///
+    /// To break it: in `select`, give the partial patch an empty `index` and `dimensions: [count, 1, 1]` again: the
+    /// property is then refused (3 values for 2 cells), and with a `fits` on the drawn count it would take 10 and 20.
+    #[test]
+    fn a_value_per_named_cell_goes_to_the_drawn_cells_by_their_place_in_the_list() {
+        let object = scene_of(&drawn_sub());
+        let (found, notes) = scene::attributes_for(&object, &[&property(vec![10.0, 20.0, 30.0])], &NoObjects);
+        assert_eq!(found.len(), 1, "attached, not refused: {notes:?}");
+        assert_eq!(found[0].scope, AttributeScope::Cells);
+        assert_eq!(found[0].values, vec![10.0, 30.0]);
+    }
+
+    /// As many values as cells drawn is the wrong length: a value per named cell is what the file holds.
+    ///
+    /// To break it: accept the drawn count in `attributes_for`: the two values are attached and `found` is not empty.
+    #[test]
+    fn a_value_per_drawn_cell_is_refused_as_a_wrong_length() {
+        let object = scene_of(&drawn_sub());
+        let (found, notes) = scene::attributes_for(&object, &[&property(vec![10.0, 20.0])], &NoObjects);
+        assert!(found.is_empty(), "{found:?}");
+        assert!(notes.join(" | ").contains("2 value(s) for 3 cell(s)"), "{notes:?}");
+    }
+}

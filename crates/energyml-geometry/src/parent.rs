@@ -809,7 +809,13 @@ fn select(
             // out draws nothing false. What the file names and what is drawn differ, and the note counts the
             // difference. Only a selection **none** of whose cells has a geometry is refused.
             let mut left_out: Vec<usize> = Vec::new();
-            for number in indices {
+            // Where each drawn cell sits in the list the file names: a per-cell property of a sub-representation has
+            // one value per **named** element, in the order of its indices (Technical Usage Guide v2.2, section 4.4,
+            // printed page 40: "a logical and ordered subset ... a list of simple topological element indices";
+            // section 4.2.2, page 56: "the slowest (first) array dimension is the number of elements in the
+            // representation"). Once cells are left out the position in the drawn cells is no longer that position.
+            let mut positions: Vec<u32> = Vec::new();
+            for (named, number) in indices.iter().enumerate() {
                 let number = *number as usize;
                 let found = geometry.locate_cell(number).and_then(|(patch, position)| {
                     match &geometry.patches[patch].topology {
@@ -818,7 +824,10 @@ fn select(
                     }
                 });
                 match found {
-                    Some(cell) => chosen.push(cell),
+                    Some(cell) => {
+                        chosen.push(cell);
+                        positions.push(named as u32);
+                    }
                     None => left_out.push(number),
                 }
             }
@@ -844,6 +853,7 @@ fn select(
                 )
             });
             let count = chosen.len();
+            let named = indices.len();
             let mut patch = compact_cells(points, chosen);
             // A sub-representation of cells is not an IJK box any more, so it
             // states its extent as a flat run rather than claiming dimensions
@@ -851,13 +861,17 @@ fn select(
             patch.topology = match patch.topology {
                 Topology::Hexahedra { cells, .. } => Topology::Hexahedra {
                     cells,
-                    dimensions: [count, 1, 1],
+                    // The extent is the named cells when some were left out, so a per-cell property (one value per
+                    // named cell) is read through the same numbering as a grid with holes: `index` says which
+                    // named cell each drawn one is.
+                    dimensions: if left_out.is_empty() { [count, 1, 1] } else { [named, 1, 1] },
                     // **The supporting grid's numbering does not survive here.**
                     // A sub-representation numbers *its own* elements from zero,
                     // and that is what a property on it lines up against;
                     // carrying the support's indices forward would hand a caller
-                    // numbers from another object.
-                    index: Vec::new(),
+                    // numbers from another object. Empty when nothing was left
+                    // out: a position *is* the number then.
+                    index: if left_out.is_empty() { Vec::new() } else { positions },
                 },
                 other => other,
             };
