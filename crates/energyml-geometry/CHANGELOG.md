@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- *(geometry)* an `IjkGridRepresentation` with `IjGaps`, with split nodes (`SplitNodes` in RESQML 2.0.1, `SplitNodePatch` in 2.2) or with `RadialGridIsComplete` true is refused by that name, where `IjGaps` and a complete radial grid were refused by a count of points that accused the file and split nodes were ignored (the cells that use one were drawn at their parent node)
+- *(geometry)* an `IjkGridRepresentation` with `IjGaps` or with `RadialGridIsComplete` true is refused by that name, where both were refused by a count of points that accused the file
 - *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
 
 ### Fixed
@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(geometry)* a per-cell property of a grid with undefined cells is attached: its one value per cell number is gathered onto the drawn cells (`Geometry::cell_numbers`, the inverse of `Geometry::locate_cell`, which a sub-representation of cells reads through); any other length, the drawn cell count included, is refused with both counts
 
 ### Added
+
+- *(geometry)* an `IjkGridRepresentation` with split nodes (`SplitNodes` in RESQML 2.0.1, `SplitNodePatch` in 2.2) is drawn: the points of the split nodes are read from the `AdditionalGridPoints` attached to nodes (or, failing those, from the end of `Points` when the count says so, with a note), and each cell listed in `CellsPerSplitNode` takes its split node in place of the corner at the parent node; the count of points is checked with the split nodes added. `SplitFaces` are not read, and a note says so. A local grid on a parent with split nodes is refused by name (closes #43)
 
 - *(geometry)* a `BlockedWellboreRepresentation` (RESQML 2.0.1 and 2.2) and a `SeismicWellboreFrameRepresentation` (RESQML 2.2) are read like the `WellboreFrameRepresentation` they extend; a blocked wellbore is drawn without the cells it crosses, and says so
 - *(geometry)* `RepresentationReader::notes` and `scene::READING_NOTES`: what a read assumed or left out without refusing, recorded in the object's metadata; a trajectory with no `Geometry`, and the frames hung on it, say that they are read vertical from their datum

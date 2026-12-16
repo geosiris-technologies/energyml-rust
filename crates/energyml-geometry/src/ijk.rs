@@ -41,6 +41,15 @@
 //! which is the rule [`crate::readers`] states: a version that respells the
 //! insides is handled *inside* the reader.
 //!
+//! # Split nodes
+//!
+//! A split node is one more node on a coordinate line, which the cells that list it use in place of the node it
+//! duplicates (RESQML 2.0.1 `SplitNodes`, 2.2 `SplitNodePatch`; the stair-step reverse faults that split
+//! coordinate lines cannot express). Reading is three steps, written out on `SplitNodes`: the extra points
+//! (`AdditionalGridPoints` on nodes), the parent node of each split node, and for each listed cell the swap of the
+//! corner at the parent for the split node. A cell that is not listed keeps the parent node. The point count is
+//! checked with the split nodes added, so a file with the wrong number of points is still refused.
+//!
 //! # Winding is measured, not assumed
 //!
 //! VTK requires the first four corners of a hexahedron to form a face whose
@@ -103,7 +112,8 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
     // stores a depth where a coordinate goes: the same clause as a well's
     // vertical line (`parametric::Vertical`).
     let vertical = crate::parametric::Vertical::read(geometry, source);
-    let coordinates = if array.type_info().name.ends_with("ParametricArray") {
+    let parametric = array.type_info().name.ends_with("ParametricArray");
+    let mut coordinates = if parametric {
         // Coordinate line `c` evaluates against parametric line `c` for a
         // pillar, and against the line of the pillar it duplicates for a split.
         let on: Vec<usize> = (0..pillars).chain(splits.of_pillar.iter().copied()).collect();
@@ -114,20 +124,54 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
     let tops = layer_tops(representation, source, nk, at)?;
     let levels = tops.last().map(|top| top + 2).unwrap_or(nk + 1);
 
+    // The split nodes (RESQML 2.0.1 `SplitNodes`, 2.2 `SplitNodePatch`) extend the nodes of the coordinate lines:
+    // their points come after them (see [`SplitNodes`]), their parents and cells say which corner of which cell
+    // they replace.
+    let split_nodes = split_nodes(geometry, source, at)?;
+    let on_nodes = match &split_nodes {
+        Some(split) => additional_node_points(geometry, source, split, vertical, at)?,
+        None => None,
+    };
+    // Without `AdditionalGridPoints`, the points of the split nodes can only be at the end of `Points` (the layout
+    // some producers write); a parametric array cannot say so, it has one point per line and level.
+    let appended = match (&split_nodes, &on_nodes) {
+        (Some(split), None) if parametric => {
+            return Err(Error::malformed(
+                at,
+                format!(
+                    "{} split node(s) on a parametric grid, and no `AdditionalGridPoints` on nodes to place them",
+                    split.count
+                ),
+            ));
+        }
+        (Some(split), None) => split.count,
+        _ => 0,
+    };
+
     // The shape is the one thing that says whether this reader understood the
     // file at all, so it is checked before anything is indexed.
-    if coordinates.len() != levels * lines {
+    let base = levels * lines;
+    if coordinates.len() != base + appended {
         return Err(Error::malformed(
             at,
             format!(
                 "{} point(s) for a {ni}×{nj}×{nk} grid with {pillars} pillar(s), {} split \
-                 line(s) and {levels} level(s): expected {}",
+                 line(s), {levels} level(s) and {} split node(s): expected {}",
                 coordinates.len(),
                 splits.count,
-                levels * lines
+                split_nodes.as_ref().map_or(0, |split| split.count),
+                base + appended
             ),
         ));
     }
+    if let Some(extra) = on_nodes {
+        coordinates.extend(extra);
+    }
+    // Cell number -> (parent node, split node) to swap, in the file's own numbering of cells.
+    let replacements = match &split_nodes {
+        Some(split) => split.replacements(base, ni * nj * nk, at)?,
+        None => HashMap::new(),
+    };
 
     // The two flags the standard makes authoritative. Read here rather than
     // inferred from the coordinates, because RESQML says in as many words that
@@ -182,6 +226,24 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
                     node[corner] = (top * lines + line) as u32;
                     node[corner + 4] = (bottom * lines + line) as u32;
                 }
+                // A split node replaces its parent node in each cell it lists, and in no other: a cell that is not
+                // listed keeps the parent node. A listed cell that has no corner at the parent is a file that
+                // contradicts itself, refused by name (a swap that found nothing would draw the cell unchanged).
+                if let Some(swaps) = replacements.get(&cell_index) {
+                    for &(parent, split) in swaps {
+                        let Some(corner) = node.iter().position(|n| *n == parent) else {
+                            return Err(Error::malformed(
+                                at,
+                                format!(
+                                    "split node {} lists cell {cell_index}, which has no corner at its parent \
+                                     node {parent}",
+                                    split as usize - base
+                                ),
+                            ));
+                        };
+                        node[corner] = split;
+                    }
+                }
                 // Two reasons a cell has no shape, and both end the same way.
                 // The flag is the standard's answer and outranks the numbers;
                 // the NaN is what a writer that states no flag leaves behind.
@@ -233,25 +295,20 @@ pub fn read(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
 
 /// **Refuse, by name, a grid whose topology this reader does not read.**
 ///
-/// Three things in an `IjkGridRepresentation` change the shape of the grid, and none of them is read. Each used to
-/// end differently, and the differences are the reason for this function:
+/// Two things in an `IjkGridRepresentation` change the number of pillars, and neither is read. Each used to end
+/// with a message about the **number of points**, which accuses the file, and the reason for this function is that
+/// they are refused here by what they are:
 ///
 /// - `RadialGridIsComplete = true` makes the grid periodic in J: `NJ` pillars in J and not `NJ + 1` (RESQML TRG 2.2,
-///   `IjkGridRepresentation.RadialGridIsComplete`: "If TRUE, then NJL=NJ. Otherwise, NJL=NJ+1"). The reader counted
-///   `(Ni + 1) x (Nj + 1)` pillars and refused the file with a message about the **number of points**, which accuses
-///   the file. It is refused here by what it is.
+///   `IjkGridRepresentation.RadialGridIsComplete`: "If TRUE, then NJL=NJ. Otherwise, NJL=NJ+1").
 /// - `IjGaps` says adjacent columns are split from each other, "modeled by introducing additional (split) pillars"
-///   (same schema, `IjGaps`), which are further coordinate lines the reader does not look for. Same ending: a count
-///   that does not agree, and a message that accuses the file.
-/// - `SplitNodes` (RESQML 2.0.1) / `SplitNodePatch` (RESQML 2.2) add nodes on coordinate lines "to represent complex
-///   geometries, e.g., for stair-step grids and reverse faults": each names the cell(s) that use it, in place of the
-///   parent node, and the **location of the new node is not in `Points`** (the file's `AdditionalGridPoints` hold it).
-///   Ignored, nothing disagrees: every cell is built, and each cell that uses a split node is drawn with the corner at
-///   its parent node, which is a plausible hexahedron and a wrong one. It is the one of the three that used to draw.
+///   (same schema, `IjGaps`), which are further coordinate lines the reader does not look for.
 ///
-/// None of these is a gap this build will fill by waiting for a release without a decision: reading them is a design
-/// (which adjacency a closing column has, which cell takes which split corner). Until then the refusal says what the
-/// file holds. TODO(verify): the technical reference page of `SplitNodePatch` and of `IjGaps`.
+/// Reading them is a design (which adjacency a closing column has, which cell takes which split pillar), and until it
+/// is made the refusal says what the file holds. TODO(verify): the technical reference page of `IjGaps`.
+///
+/// Split nodes (`SplitNodes` in RESQML 2.0.1, `SplitNodePatch` in 2.2) are **not** refused: they are read, see
+/// [`SplitNodes`].
 fn refuse_unread_topology(representation: &dyn Reflect, at: &str) -> Result<()> {
     if energyml_core::reflect::fields::flag(representation, "RadialGridIsComplete") == Some(true) {
         return Err(Error::unsupported(
@@ -268,20 +325,256 @@ fn refuse_unread_topology(representation: &dyn Reflect, at: &str) -> Result<()> 
             at,
         ));
     }
-    if SPLIT_NODE_FIELDS
+    Ok(())
+}
+
+/// The two spellings of the split nodes of a grid's geometry: RESQML 2.0.1 and RESQML 2.2.
+const SPLIT_NODE_FIELDS: &[&str] = &["SplitNodes", "SplitNodePatch"];
+
+/// The split-node element of a grid's geometry, in whichever spelling it has.
+fn split_node_element(geometry: &dyn Reflect) -> Option<&dyn Reflect> {
+    SPLIT_NODE_FIELDS
         .iter()
-        .any(|field| field_object(geometry, field).is_some())
-    {
+        .find_map(|field| field_object(geometry, field))
+}
+
+/// **Refuse, by name, a parent grid with split nodes**: a local grid derives its points from its parent's window
+/// ([`crate::parent`]), which reads the parent's coordinate-line nodes and not its split nodes, so a window over
+/// a cell that uses one would be derived from the wrong corner.
+pub(crate) fn refuse_split_nodes_of_parent(geometry: &dyn Reflect, at: &str) -> Result<()> {
+    if split_node_element(geometry).is_some() {
         return Err(Error::unsupported(
-            "a grid with split nodes (`SplitNodes` / `SplitNodePatch`: extra nodes on coordinate lines, which cells use in place of their parent node)",
+            "a parent grid with split nodes (`SplitNodes` / `SplitNodePatch`)",
             at,
         ));
     }
     Ok(())
 }
 
-/// The two spellings of the split nodes of a grid's geometry: RESQML 2.0.1 and RESQML 2.2.
-const SPLIT_NODE_FIELDS: &[&str] = &["SplitNodes", "SplitNodePatch"];
+/// What a read of an `IjkGridRepresentation` assumed or left out ([`crate::readers::RepresentationReader::notes`]).
+///
+/// Cheap and infallible: it looks at the document and reads no array.
+pub(crate) fn notes(representation: &dyn Reflect, _source: &dyn ValueSource) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Some(geometry) = field_object(representation, "Geometry") else {
+        return notes;
+    };
+    let Some(element) = split_node_element(geometry) else {
+        return notes;
+    };
+    if field_object(element, "SplitFaces").is_some() {
+        notes.push(
+            "the split faces of the split nodes (`SplitFaces`) are not read: the geometry of a cell comes from its \
+             corners, which the split nodes alone place, and the split faces only add faces to the numbering that a \
+             property or a relation attached to faces would use"
+                .to_string(),
+        );
+    }
+    if nodes_attachments(geometry).is_empty() {
+        notes.push(
+            "the points of the split nodes were read from the end of `Points` (one per split node, after the nodes of \
+             the coordinate lines), where the grid has no `AdditionalGridPoints` on nodes, which is where the standard \
+             puts them"
+                .to_string(),
+        );
+    }
+    notes
+}
+
+/// The `AdditionalGridPoints` of a geometry that are attached to nodes.
+fn nodes_attachments(geometry: &dyn Reflect) -> Vec<&dyn Reflect> {
+    energyml_core::reflect::fields::objects(geometry, "AdditionalGridPoints")
+        .into_iter()
+        .filter(|extra| energyml_core::reflect::fields::text(*extra, "Attachment").as_deref() == Some("nodes"))
+        .collect()
+}
+
+/// The split nodes of a column-layer grid: extra nodes on coordinate lines, which the cells that list them use in
+/// place of their parent node.
+///
+/// What the standard says, and where:
+///
+/// - **What a split node is.** `SplitNodePatch`: "Optional construction used to introduce additional nodes on
+///   coordinate lines", with `ParentNodeIndices` ("Parent coordinate line node index for each of the split nodes")
+///   and `CellsPerSplitNode` ("Cell indices for each of the split nodes ... List-of-lists construction used to
+///   support split nodes shared between multiple cells") (RESQML TRG v2.2 section 5.44, printed page 140; TRG v2.0.1
+///   section 7.3.50, printed page 116).
+/// - **How they are indexed.** The nodes of the coordinate lines are `CoordinateLineCount x NKL`, "first index
+///   cycling fastest" - node `k * lines + line`, which is the layout of `Points` - and the split nodes are counted
+///   after them: "(+) SplitNodeCount", "stored as a separate patch ... the relative patch ordering always starts with
+///   the multi-dimensional patch, i.e., 2D+1D nodes, not 1D+2D" (RESQML Technical Usage Guide v2.2, Table 7 on
+///   printed page 135 and section 9.5.2 on page 136). So split node `s` is node `levels * lines + s`. The cells are
+///   `NI x NJ x NK`, i fastest, and the cells `CellGeometryIsDefined` marks undefined keep their number.
+/// - **Where their points are.** In `AdditionalGridPoints` with `Attachment` = `nodes` ("Used to specify geometry
+///   for the split nodes and truncation nodes", Usage Guide v2.2 Table 9, page 139; Usage Guide v2.0.1 Table 9, page
+///   141; the schema's own documentation of the enumeration value: "Additional grid geometry may be attached to
+///   split or truncated node patches for column layer grids. All other node geometry attachment should be done
+///   through the Points array"), tied to the patch by `RepresentationPatchIndex` where there is more than one (TRG
+///   v2.2 section 5.8, page 102; TRG v2.0.1 section 7.3.17, page 98). The standard writes no other place. A package
+///   whose `Points` array is longer than the coordinate-line nodes by exactly the split-node `Count` is read with the
+///   split-node points at its end, which is the same indexing without the separate attachment, and says so in a note.
+///   TODO(verify): that layout is not in the standard; it is what a reported package of RESQML 2.0.1 holds.
+/// - **One patch.** The points on nodes are taken as the split nodes' own, in split-node order, when one set is
+///   attached to nodes, or when the patch index of the `AdditionalGridPoints` names the split-node patch (2.0.1).
+///   TODO(verify): the order of the split and truncation nodes of one set; a truncated grid is not read here.
+/// - **Split faces.** `SplitFaces` (`ParentFaceIndices` with `CellIndices` in 2.0.1, `CellPerSplitFace` in 2.2) add
+///   faces to the numbering of faces, "Used to implicitly define cell geometry" like the rest of the patch (TRG v2.2
+///   section 5.43, page 139). What is drawn is the eight corners of each cell, which the split nodes place; the faces
+///   are derived from those corners, so the split faces change nothing of it. They are not read, and a note says so.
+pub(crate) struct SplitNodes {
+    /// How many split nodes there are.
+    pub(crate) count: usize,
+    /// The coordinate-line node each split node duplicates, in split-node order.
+    parents: Vec<usize>,
+    /// The cells that use each split node in place of its parent, in split-node order.
+    cells: Vec<Vec<usize>>,
+    /// `PatchIndex` of the patch in RESQML 2.0.1, where the patch has one (2.2 dropped it).
+    patch_index: Option<i64>,
+}
+
+impl SplitNodes {
+    /// For each cell, which `(parent node, split node)` pairs apply to it, as indices into the nodes of the patch
+    /// (`base` coordinate-line nodes first, then the split nodes).
+    fn replacements(&self, base: usize, cells: usize, at: &str) -> Result<HashMap<usize, Vec<(u32, u32)>>> {
+        let mut swaps: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+        for (split, (parent, listed)) in self.parents.iter().zip(&self.cells).enumerate() {
+            if *parent >= base {
+                return Err(Error::malformed(
+                    at,
+                    format!("split node {split} has parent node {parent}, past the {base} node(s) of the coordinate lines"),
+                ));
+            }
+            for cell in listed {
+                if *cell >= cells {
+                    return Err(Error::malformed(
+                        at,
+                        format!("split node {split} lists cell {cell}, past the {cells} cell(s) of the grid"),
+                    ));
+                }
+                swaps
+                    .entry(*cell)
+                    .or_default()
+                    .push((*parent as u32, (base + split) as u32));
+            }
+        }
+        Ok(swaps)
+    }
+}
+
+/// Read `SplitNodes` / `SplitNodePatch` of a geometry. `None` when it has none (or a count of zero).
+fn split_nodes(geometry: &dyn Reflect, source: &dyn ValueSource, at: &str) -> Result<Option<SplitNodes>> {
+    let Some(element) = split_node_element(geometry) else {
+        return Ok(None);
+    };
+    let count = scalar_i64(element, "Count").unwrap_or(0).max(0) as usize;
+    if count == 0 {
+        return Ok(None);
+    }
+    let Some(parents) = field_object(element, "ParentNodeIndices") else {
+        return Err(Error::malformed(at, "split nodes with no `ParentNodeIndices`"));
+    };
+    let parents = crate::values::read_integers(parents, source, &format!("{at}.ParentNodeIndices"))?;
+    if parents.len() != count {
+        return Err(Error::malformed(
+            at,
+            format!(
+                "{count} split node(s) declared, {} parent node index/indices given",
+                parents.len()
+            ),
+        ));
+    }
+    let Some(jagged) = field_object(element, "CellsPerSplitNode") else {
+        return Err(Error::malformed(at, "split nodes with no `CellsPerSplitNode`"));
+    };
+    let rows = values::jagged(jagged, source, &format!("{at}.CellsPerSplitNode"))?;
+    if rows.len() != count {
+        return Err(Error::malformed(
+            at,
+            format!("{count} split node(s) declared, {} row(s) of cells", rows.len()),
+        ));
+    }
+    // A negative index is a corrupt file, refused by name, as for the split coordinate lines.
+    let index = |value: i64, what: &str| {
+        usize::try_from(value)
+            .map_err(|_| Error::malformed(at, format!("{what} is {value}: an index cannot be negative")))
+    };
+    let mut of_parent = Vec::with_capacity(count);
+    for (split, value) in parents.iter().enumerate() {
+        of_parent.push(index(*value, &format!("the parent node of split node {split}"))?);
+    }
+    let mut cells = Vec::with_capacity(count);
+    for (split, row) in rows.iter().enumerate() {
+        let Some(listed) = row.integer() else {
+            return Err(Error::malformed(at, "the cells of a split node are not integers"));
+        };
+        let mut row = Vec::with_capacity(listed.len());
+        for cell in listed {
+            row.push(index(*cell, &format!("a cell of split node {split}"))?);
+        }
+        cells.push(row);
+    }
+    Ok(Some(SplitNodes {
+        count,
+        parents: of_parent,
+        cells,
+        patch_index: scalar_i64(element, "PatchIndex"),
+    }))
+}
+
+/// The points of the split nodes, from the `AdditionalGridPoints` attached to nodes. `None` when there is none.
+fn additional_node_points(
+    geometry: &dyn Reflect,
+    source: &dyn ValueSource,
+    split: &SplitNodes,
+    vertical: crate::parametric::Vertical,
+    at: &str,
+) -> Result<Option<Vec<Point>>> {
+    let mut found = nodes_attachments(geometry);
+    if found.is_empty() {
+        return Ok(None);
+    }
+    if found.len() > 1 {
+        // More than one set of points on nodes: the patch index says which one is the split nodes' (the others would
+        // be truncation nodes), and without it the choice would be a guess.
+        let tied: Vec<&dyn Reflect> = found
+            .iter()
+            .copied()
+            .filter(|extra| {
+                split.patch_index.is_some()
+                    && scalar_i64(*extra, "RepresentationPatchIndex") == split.patch_index
+            })
+            .collect();
+        if tied.len() != 1 {
+            return Err(Error::unsupported(
+                "several `AdditionalGridPoints` on nodes that the patch index of the split nodes does not tell apart",
+                at,
+            ));
+        }
+        found = tied;
+    }
+    let where_ = format!("{at}.Geometry.AdditionalGridPoints");
+    let Some(array) = field_object(found[0], "Points") else {
+        return Err(Error::malformed(at, "`AdditionalGridPoints` on nodes with no `Points`"));
+    };
+    if array.type_info().name.ends_with("ParametricArray") {
+        return Err(Error::unsupported(
+            "split-node points given by a parametric array",
+            where_,
+        ));
+    }
+    let points = points::read(array, source, &where_, vertical)?;
+    if points.len() != split.count {
+        return Err(Error::malformed(
+            at,
+            format!(
+                "{} point(s) in the `AdditionalGridPoints` on nodes for {} split node(s)",
+                points.len(),
+                split.count
+            ),
+        ));
+    }
+    Ok(Some(points))
+}
 
 /// Put the eight corners in the order VTK asks for.
 ///

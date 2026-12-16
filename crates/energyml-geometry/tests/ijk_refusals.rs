@@ -9,8 +9,9 @@
 //!
 //! - `RadialGridIsComplete`: "If TRUE, then NJL=NJ. Otherwise, NJL=NJ+1" - one pillar fewer in J than the reader counts;
 //! - `IjGaps`: columns "split from each other, which is modeled by introducing additional (split) pillars";
-//! - `SplitNodePatch` (`SplitNodes` in RESQML 2.0.1): "additional nodes on coordinate lines ... e.g., for stair-step
-//!   grids and reverse faults".
+//!
+//! Split nodes (`SplitNodePatch`, `SplitNodes` in RESQML 2.0.1) used to be in this list; they are read now
+//! (`tests/split_nodes.rs`).
 
 use energyml_core::registry::DynObject;
 use energyml_domain::source::{ArraySource, ObjectSource};
@@ -84,9 +85,12 @@ mod v201 {
         assert!(!said.contains("point(s)"), "{said}");
     }
 
-    /// Break it: remove the `SplitNodes` name from `SPLIT_NODE_FIELDS`.
+    /// Split nodes are not a refusal of the topology any more: they are read (`tests/split_nodes.rs`). The grid fails on
+    /// what it lacks, here its `Points`.
+    ///
+    /// Break it: bring back a refusal of `SplitNodes` in `refuse_unread_topology` and the message names them.
     #[test]
-    fn split_nodes_are_refused_by_name() {
+    fn split_nodes_are_not_refused_by_name() {
         let said = refusal(&grid(IjkGridGeometry {
             split_nodes: Some(SplitNodePatch {
                 count: 1,
@@ -94,7 +98,7 @@ mod v201 {
             }),
             ..Default::default()
         }));
-        assert!(said.contains("SplitNodes"), "{said}");
+        assert!(said.contains("no `Points`"), "{said}");
     }
 
     /// Break it: read `RadialGridIsComplete` as `Some(false)` only, or drop the check.
@@ -155,9 +159,9 @@ mod v22 {
         assert!(!said.contains("point(s)"), "{said}");
     }
 
-    /// Break it: remove the `SplitNodePatch` name from `SPLIT_NODE_FIELDS`.
+    /// Break it: see `v201::split_nodes_are_not_refused_by_name`.
     #[test]
-    fn a_split_node_patch_is_refused_by_name() {
+    fn a_split_node_patch_is_not_refused_by_name() {
         let said = refusal(&grid(IjkGridGeometry {
             split_node_patch: Some(SplitNodePatch {
                 count: 1,
@@ -165,7 +169,7 @@ mod v22 {
             }),
             ..Default::default()
         }));
-        assert!(said.contains("SplitNodePatch"), "{said}");
+        assert!(said.contains("no `Points`"), "{said}");
     }
 
     /// Break it: see `v201::a_complete_radial_grid_is_refused_by_name_and_an_incomplete_one_is_not`.

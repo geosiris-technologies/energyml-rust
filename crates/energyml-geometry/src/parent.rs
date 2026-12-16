@@ -339,6 +339,7 @@ impl Lattice {
             return Err(Error::malformed(at, "a parent geometry with no `Points`"));
         };
 
+        crate::ijk::refuse_split_nodes_of_parent(geometry, at)?;
         // A fault crossing the window would give a child node two positions.
         // Checked before any point is read, so the refusal costs nothing.
         let pillars = (ni + 1) * (nj + 1);

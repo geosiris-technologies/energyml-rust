@@ -26,8 +26,9 @@
 //!
 //! What a read **assumed or left out** without refusing - a well read vertical for want of a `Geometry`, a blocked
 //! wellbore drawn without its cells - is said by [`RepresentationReader::notes`], and a scene records it under
-//! [`crate::scene::READING_NOTES`]. An `IjkGridRepresentation` with `IjGaps`, split nodes (`SplitNodes`,
-//! `SplitNodePatch`) or `RadialGridIsComplete` set is refused by that name. The full list is in the book
+//! [`crate::scene::READING_NOTES`]. An `IjkGridRepresentation` with `IjGaps` or `RadialGridIsComplete` set is refused by
+//! that name; one with split nodes (`SplitNodes`, `SplitNodePatch`) is drawn, and a note says what was not read. The
+//! full list is in the book
 //! (`docs/representations.md`).
 //!
 //! A grid with no geometry of its own is not in that list and is not missing
@@ -1132,7 +1133,7 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             Some(stated_node_count),
             Some(crate::well::blocked_notes)
         ),
-        reader!("IjkGridRepresentation", crate::ijk::read),
+        reader!("IjkGridRepresentation", crate::ijk::read, None, Some(crate::ijk::notes)),
         reader!(
             "WellboreTrajectoryRepresentation",
             trajectory,
