@@ -278,7 +278,10 @@ fn naming_only_undefined_cells_is_refused() {
     let error = geometry::of(&cells_of_grid(&store.picked), &store)
         .unwrap_err()
         .to_string();
-    assert!(error.contains("none of the 1 cell(s) named has a geometry"), "{error}");
+    assert!(
+        error.contains("none of the 1 cell(s) named has a geometry"),
+        "{error}"
+    );
 }
 
 /// An index past the grid is still refused as before.
@@ -387,6 +390,9 @@ mod property_on_a_partial_subrepresentation {
         let object = scene_of(&drawn_sub());
         let (found, notes) = scene::attributes_for(&object, &[&property(vec![10.0, 20.0])], &NoObjects);
         assert!(found.is_empty(), "{found:?}");
-        assert!(notes.join(" | ").contains("2 value(s) for 3 cell(s)"), "{notes:?}");
+        assert!(
+            notes.join(" | ").contains("2 value(s) for 3 cell(s)"),
+            "{notes:?}"
+        );
     }
 }

@@ -99,7 +99,8 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
         // A grid may legitimately have none: a **local grid** is a refinement
         // of a window of its parent, and its points are derived from the
         // parent's rather than stored. See [`crate::parent`].
-        return crate::parent::ijk_grid(representation, source, [ni, nj, nk], at).map(|patches| (patches, notes));
+        return crate::parent::ijk_grid(representation, source, [ni, nj, nk], at)
+            .map(|patches| (patches, notes));
     };
     let Some(array) = field_object(geometry, "Points") else {
         return Err(Error::malformed(at, "a geometry with no `Points`"));
@@ -194,7 +195,10 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
             let (i, j) = (column % ni, column / ni);
             let top = tops[layer];
             let mut nodes = [0usize; 8];
-            for (corner, (ci, cj)) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].iter().enumerate() {
+            for (corner, (ci, cj)) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                .iter()
+                .enumerate()
+            {
                 let pillar = cj * (ni + 1) + ci;
                 let line = splits.line_for(pillar, column).unwrap_or(pillar);
                 nodes[corner] = top * lines + line;
@@ -246,7 +250,11 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
                 set_aside.len(),
                 split.count,
                 named.join("; "),
-                if set_aside.len() > named.len() { "; ..." } else { "" }
+                if set_aside.len() > named.len() {
+                    "; ..."
+                } else {
+                    ""
+                }
             ));
         }
     }
@@ -355,19 +363,22 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
         ));
     }
 
-    Ok((vec![Patch {
-        index: 0,
-        node_offset: 0,
-        points: coordinates,
-        topology: Topology::Hexahedra {
-            cells,
-            dimensions: [ni, nj, nk],
-            // Empty when nothing was dropped: a position *is* the index then,
-            // and a grid of ten million cells does not pay for a list saying so.
-            index: if skipped == 0 { Vec::new() } else { numbering },
-        },
-        closed: Vec::new(),
-    }], notes))
+    Ok((
+        vec![Patch {
+            index: 0,
+            node_offset: 0,
+            points: coordinates,
+            topology: Topology::Hexahedra {
+                cells,
+                dimensions: [ni, nj, nk],
+                // Empty when nothing was dropped: a position *is* the index then,
+                // and a grid of ten million cells does not pay for a list saying so.
+                index: if skipped == 0 { Vec::new() } else { numbering },
+            },
+            closed: Vec::new(),
+        }],
+        notes,
+    ))
 }
 
 /// The split nodes (by number) whose point, taken from the end of `Points`, is not on the coordinate line of its parent.
@@ -379,7 +390,13 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
 /// 5 km one. A line of length zero (all its nodes collocated) has no length to take a share of: a floor of 1e-3 (a
 /// millimetre in a metre CRS) applies to it and to any shorter 1 %. A point with no location, or a line with no
 /// located node, is off.
-fn off_line(coordinates: &[Point], split: &SplitNodes, base: usize, lines: usize, levels: usize) -> Vec<usize> {
+fn off_line(
+    coordinates: &[Point],
+    split: &SplitNodes,
+    base: usize,
+    lines: usize,
+    levels: usize,
+) -> Vec<usize> {
     let sub = |a: Point, b: Point| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let mut off = Vec::new();
@@ -515,7 +532,9 @@ pub(crate) fn notes(representation: &dyn Reflect, source: &dyn ValueSource) -> V
 fn nodes_attachments(geometry: &dyn Reflect) -> Vec<&dyn Reflect> {
     energyml_core::reflect::fields::objects(geometry, "AdditionalGridPoints")
         .into_iter()
-        .filter(|extra| energyml_core::reflect::fields::text(*extra, "Attachment").as_deref() == Some("nodes"))
+        .filter(|extra| {
+            energyml_core::reflect::fields::text(*extra, "Attachment").as_deref() == Some("nodes")
+        })
         .collect()
 }
 
@@ -570,7 +589,9 @@ impl SplitNodes {
             if *parent >= base {
                 return Err(Error::malformed(
                     at,
-                    format!("split node {split} has parent node {parent}, past the {base} node(s) of the coordinate lines"),
+                    format!(
+                        "split node {split} has parent node {parent}, past the {base} node(s) of the coordinate lines"
+                    ),
                 ));
             }
             for cell in listed {
@@ -698,7 +719,10 @@ fn additional_node_points(
     }
     let where_ = format!("{at}.Geometry.AdditionalGridPoints");
     let Some(array) = field_object(found[0], "Points") else {
-        return Err(Error::malformed(at, "`AdditionalGridPoints` on nodes with no `Points`"));
+        return Err(Error::malformed(
+            at,
+            "`AdditionalGridPoints` on nodes with no `Points`",
+        ));
     };
     if array.type_info().name.ends_with("ParametricArray") {
         return Err(Error::unsupported(

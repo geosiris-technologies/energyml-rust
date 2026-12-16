@@ -174,7 +174,10 @@ fn arrays(case: &Case) -> Arrays {
         }
     }
     out.push(floats(POINTS, on_lines));
-    out.push(integers(PARENTS, case.nodes.iter().map(|node| node.parent).collect()));
+    out.push(integers(
+        PARENTS,
+        case.nodes.iter().map(|node| node.parent).collect(),
+    ));
     out.push(integers(
         CELLS,
         case.nodes.iter().flat_map(|node| node.cells.clone()).collect(),
@@ -253,7 +256,8 @@ impl ArraySource for Arrays {
     }
 
     fn read(&self, location: &ArrayLocation) -> energyml_domain::Result<ArrayData> {
-        let Some((_, values, shape, kind)) = self.0.iter().find(|(path, ..)| *path == location.path_in_file) else {
+        let Some((_, values, shape, kind)) = self.0.iter().find(|(path, ..)| *path == location.path_in_file)
+        else {
             return Err(energyml_domain::Error::Missing(location.path_in_file.clone()));
         };
         Ok(ArrayData {
@@ -422,11 +426,18 @@ mod v201 {
     fn a_shared_split_node_is_one_node_for_both_cells() {
         let found = draw(&case(Placement::Additional)).expect("the grid is drawn");
         let (_, nodes) = drawn(&found);
-        let shared: Vec<u32> = nodes[0].iter().filter(|n| nodes[1].contains(n)).copied().collect();
+        let shared: Vec<u32> = nodes[0]
+            .iter()
+            .filter(|n| nodes[1].contains(n))
+            .copied()
+            .collect();
         // The cells share the two nodes of the pillar 1 at the top and the split node 14 at the bottom: node 1 (level
         // 0, line 1), and node 14 which replaced node 8.
         assert!(shared.contains(&14), "node 14 is shared: {shared:?}");
-        assert!(!shared.contains(&8), "the parent node 8 is used by no cell: {shared:?}");
+        assert!(
+            !shared.contains(&8),
+            "the parent node 8 is used by no cell: {shared:?}"
+        );
     }
 
     /// The layout the issue describes for a real package: the split-node points at the end of `Points`, with a note.
@@ -491,7 +502,9 @@ mod v201 {
         short.missing = 1;
         let message = said(draw(&short));
         assert!(
-            message.contains("15 point(s)") && message.contains("2 split node(s)") && message.contains("expected 16"),
+            message.contains("15 point(s)")
+                && message.contains("2 split node(s)")
+                && message.contains("expected 16"),
             "{message}"
         );
 
@@ -532,8 +545,10 @@ mod v201 {
         assert_eq!(drawn(&found).0, vec![cell_0(), cell_1]);
         let notes = Readers::builtin().notes(&grid(&wrong), &arrays(&wrong));
         assert!(
-            notes.iter().any(|note| note.contains("1 of the 2 split nodes are not applied")
-                && note.contains("split node 1 (a listed cell has no corner at its parent node)")),
+            notes
+                .iter()
+                .any(|note| note.contains("1 of the 2 split nodes are not applied")
+                    && note.contains("split node 1 (a listed cell has no corner at its parent node)")),
             "{notes:?}"
         );
     }
@@ -547,7 +562,10 @@ mod v201 {
         wrong.nodes[0].parent = 6;
         wrong.nodes[1].cells = vec![0, 1];
         let message = said(draw(&wrong));
-        assert!(message.contains("2 of the 2 split nodes are inconsistent"), "{message}");
+        assert!(
+            message.contains("2 of the 2 split nodes are inconsistent"),
+            "{message}"
+        );
     }
 
     /// A parent that is not a node of the coordinate lines, or a cell the grid does not have, is refused by number.
@@ -576,7 +594,10 @@ mod v201 {
         let found = draw(&with_faces).expect("the grid is drawn");
         assert_eq!(drawn(&found).0, vec![cell_0(), cell_1()]);
         let notes = Readers::builtin().notes(&grid(&with_faces), &arrays(&with_faces));
-        assert!(notes.iter().any(|note| note.contains("`SplitFaces`")), "{notes:?}");
+        assert!(
+            notes.iter().any(|note| note.contains("`SplitFaces`")),
+            "{notes:?}"
+        );
     }
 
     /// The fallback layout is **proved at run time**: each point at the end of `Points` must lie on the coordinate line
@@ -590,7 +611,9 @@ mod v201 {
         assert!(draw(&appended).is_ok());
         let notes = Readers::builtin().notes(&grid(&appended), &arrays(&appended));
         assert!(
-            !notes.iter().any(|note| note.contains("not on the coordinate line")),
+            !notes
+                .iter()
+                .any(|note| note.contains("not on the coordinate line")),
             "{notes:?}"
         );
     }
@@ -627,13 +650,27 @@ mod v201 {
         one.moved = vec![(1, [5000.0, 5000.0, 5000.0])];
         let found = draw(&one).expect("the grid is drawn");
         let (corners, _) = drawn(&found);
-        assert!(!corners[1].contains(&[5000.0, 5000.0, 5000.0]), "{:?}", corners[1]);
-        assert!(corners[1].contains(&[110.0, 50.0, 0.0]), "the parent node is kept: {:?}", corners[1]);
-        assert!(corners[0].contains(&[100.0, 0.0, 150.0]), "node 0 is applied: {:?}", corners[0]);
+        assert!(
+            !corners[1].contains(&[5000.0, 5000.0, 5000.0]),
+            "{:?}",
+            corners[1]
+        );
+        assert!(
+            corners[1].contains(&[110.0, 50.0, 0.0]),
+            "the parent node is kept: {:?}",
+            corners[1]
+        );
+        assert!(
+            corners[0].contains(&[100.0, 0.0, 150.0]),
+            "node 0 is applied: {:?}",
+            corners[0]
+        );
         let notes = Readers::builtin().notes(&grid(&one), &arrays(&one));
         assert!(
-            notes.iter().any(|note| note.contains("1 of the 2 split nodes are not applied")
-                && note.contains("split node 1 (its point is not on the coordinate line")),
+            notes
+                .iter()
+                .any(|note| note.contains("1 of the 2 split nodes are not applied")
+                    && note.contains("split node 1 (its point is not on the coordinate line")),
             "{notes:?}"
         );
     }
@@ -642,7 +679,8 @@ mod v201 {
 mod v22 {
     use super::*;
     use energyml_eml_2_3::{
-        AbstractIntegerArray, AbstractValueArray, ExternalDataArray, ExternalDataArrayPart, IntegerXmlArray, JaggedArray,
+        AbstractIntegerArray, AbstractValueArray, ExternalDataArray, ExternalDataArrayPart, IntegerXmlArray,
+        JaggedArray,
     };
     use energyml_resqml_2_2::{
         AbstractPoint3dArray, AdditionalGridPoints, ColumnLayerSplitCoordinateLines, GridGeometryAttachment,
@@ -696,7 +734,11 @@ mod v22 {
             })
             .collect();
         let extra = case.nodes.len() as i64 - case.missing as i64;
-        let appended = if case.placement == Placement::Appended { extra } else { 0 };
+        let appended = if case.placement == Placement::Appended {
+            extra
+        } else {
+            0
+        };
         IjkGridRepresentation {
             ni: 2,
             nj: 1,
@@ -708,7 +750,6 @@ mod v22 {
                     count: 1,
                     pillar_indices: Some(ints(&[4])),
                     columns_per_split_coordinate_line: jagged(&[1], &[1]),
-                    ..Default::default()
                 }),
                 split_node_patch: Some(SplitNodePatch {
                     count: case.nodes.len() as i64,
@@ -769,7 +810,10 @@ mod v22 {
         let mut short = case(Placement::Appended);
         short.missing = 1;
         let message = said(draw(&short));
-        assert!(message.contains("15 point(s)") && message.contains("expected 16"), "{message}");
+        assert!(
+            message.contains("15 point(s)") && message.contains("expected 16"),
+            "{message}"
+        );
     }
 
     /// Break it: see `v201::split_faces_are_not_needed_and_a_note_says_they_are_not_read`.
@@ -779,6 +823,9 @@ mod v22 {
         with_faces.faces = true;
         assert!(draw(&with_faces).is_ok());
         let notes = Readers::builtin().notes(&grid(&with_faces), &arrays(&with_faces));
-        assert!(notes.iter().any(|note| note.contains("`SplitFaces`")), "{notes:?}");
+        assert!(
+            notes.iter().any(|note| note.contains("`SplitFaces`")),
+            "{notes:?}"
+        );
     }
 }

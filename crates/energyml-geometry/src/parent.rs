@@ -864,14 +864,22 @@ fn select(
                     // The extent is the named cells when some were left out, so a per-cell property (one value per
                     // named cell) is read through the same numbering as a grid with holes: `index` says which
                     // named cell each drawn one is.
-                    dimensions: if left_out.is_empty() { [count, 1, 1] } else { [named, 1, 1] },
+                    dimensions: if left_out.is_empty() {
+                        [count, 1, 1]
+                    } else {
+                        [named, 1, 1]
+                    },
                     // **The supporting grid's numbering does not survive here.**
                     // A sub-representation numbers *its own* elements from zero,
                     // and that is what a property on it lines up against;
                     // carrying the support's indices forward would hand a caller
                     // numbers from another object. Empty when nothing was left
                     // out: a position *is* the number then.
-                    index: if left_out.is_empty() { Vec::new() } else { positions },
+                    index: if left_out.is_empty() {
+                        Vec::new()
+                    } else {
+                        positions
+                    },
                 },
                 other => other,
             };

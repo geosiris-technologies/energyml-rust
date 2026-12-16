@@ -1133,7 +1133,12 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             Some(stated_node_count),
             Some(crate::well::blocked_notes)
         ),
-        reader!("IjkGridRepresentation", crate::ijk::read, None, Some(crate::ijk::notes)),
+        reader!(
+            "IjkGridRepresentation",
+            crate::ijk::read,
+            None,
+            Some(crate::ijk::notes)
+        ),
         reader!(
             "WellboreTrajectoryRepresentation",
             trajectory,
