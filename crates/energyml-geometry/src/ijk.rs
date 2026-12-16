@@ -170,42 +170,91 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
             ),
         ));
     }
-    // Cell number -> (parent node, split node) to swap, in the file's own numbering of cells.
-    let replacements = match &split_nodes {
-        Some(split) => split.replacements(base, ni * nj * nk, at)?,
-        None => HashMap::new(),
-    };
-    // **The layout with the points at the end of `Points` is not the standard's, so it is proved here.** A split
-    // node is a node on the coordinate line of its parent node, so its point must lie on that line: each point at the
-    // end is measured against the polyline of the `levels` nodes of its parent's line. Measured on a public RESQML
-    // 2.0.1 model of a North Sea field that has this layout: 93 of its 95 end points are exactly on their lines (0 m in
-    // plan), the 2 others are 40 m away, and a point taken at random is 2.7 km from any line.
-    // More than half off their lines: not this layout, refused. Fewer: read, and the note counts them.
-    if let (Some(split), 1..) = (&split_nodes, appended) {
-        let off = off_line(&coordinates, split, base, lines, levels);
-        if off.len() * 2 > split.count {
+    if let Some(split) = &split_nodes {
+        split.check(base, ni * nj * nk, at)?;
+    }
+    // **A split node that contradicts the grid is not applied, and said.** Two ways to contradict it: one of its
+    // cells has no corner at its parent node, or (with the points at the end of `Points`, which is not the
+    // standard's layout, so it is proved here) its point is not on the coordinate line of its parent node: the
+    // polyline of the `levels` nodes of that line, within 1 % of its length (a relative margin keeps its meaning from
+    // a 50 m grid to a 5 km one; see [`off_line`]). Measured on a public RESQML 2.0.1 model of a North Sea field that
+    // has this layout: 93 of its 95 split nodes are consistent on both counts (their points exactly on their lines,
+    // 0 m in plan, and every listed cell with a corner at the parent) and the 2 others are the 2 whose points are 40 m
+    // off their lines, where a point taken at random is 2.7 km from any line. The whole node is set aside, never
+    // applied to some of its cells only. More than half set aside is not this layout and is refused.
+    let mut keep = Vec::new();
+    if let Some(split) = &split_nodes {
+        let off = if appended > 0 {
+            off_line(&coordinates, split, base, lines, levels)
+        } else {
+            Vec::new()
+        };
+        let corners = |cell: usize| -> [usize; 8] {
+            let (layer, column) = (cell / (ni * nj), cell % (ni * nj));
+            let (i, j) = (column % ni, column / ni);
+            let top = tops[layer];
+            let mut nodes = [0usize; 8];
+            for (corner, (ci, cj)) in [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].iter().enumerate() {
+                let pillar = cj * (ni + 1) + ci;
+                let line = splits.line_for(pillar, column).unwrap_or(pillar);
+                nodes[corner] = top * lines + line;
+                nodes[corner + 4] = (top + 1) * lines + line;
+            }
+            nodes
+        };
+        let mut set_aside: Vec<(usize, &str)> = Vec::new();
+        let (mut off_count, mut orphan_count) = (0, 0);
+        for index in 0..split.count {
+            let is_off = off.contains(&index);
+            let orphan = split.cells[index]
+                .iter()
+                .any(|cell| !corners(*cell).contains(&split.parents[index]));
+            off_count += usize::from(is_off);
+            orphan_count += usize::from(orphan);
+            keep.push(!is_off && !orphan);
+            if is_off || orphan {
+                set_aside.push((
+                    index,
+                    match (is_off, orphan) {
+                        (true, true) => "its point is not on the coordinate line of its parent node, and a listed cell has no corner there",
+                        (true, false) => "its point is not on the coordinate line of its parent node",
+                        _ => "a listed cell has no corner at its parent node",
+                    },
+                ));
+            }
+        }
+        if set_aside.len() * 2 > split.count {
             return Err(Error::malformed(
                 at,
                 format!(
-                    "the points after the coordinate-line nodes do not lie on the coordinate lines of their parent \
-                     nodes ({} of {} are off): this layout is not understood",
-                    off.len(),
+                    "{} of the {} split nodes are inconsistent with the grid ({off_count} with a point that does not lie on \
+                     the coordinate line of its parent node, {orphan_count} listed on a cell with no corner at its parent \
+                     node): this layout is not understood",
+                    set_aside.len(),
                     split.count
                 ),
             ));
         }
-        if !off.is_empty() {
-            let first: Vec<String> = off.iter().take(5).map(|split| split.to_string()).collect();
+        if !set_aside.is_empty() {
+            let named: Vec<String> = set_aside
+                .iter()
+                .take(5)
+                .map(|(index, why)| format!("split node {index} ({why})"))
+                .collect();
             notes.push(format!(
-                "{} of the {} split-node points at the end of `Points` are not on the coordinate line of their parent \
-                 node (split node {}{})",
-                off.len(),
+                "{} of the {} split nodes are not applied, and their cells keep their parent node: {}{}",
+                set_aside.len(),
                 split.count,
-                first.join(", "),
-                if off.len() > first.len() { ", ..." } else { "" }
+                named.join("; "),
+                if set_aside.len() > named.len() { "; ..." } else { "" }
             ));
         }
     }
+    // Cell number -> (parent node, split node) to swap, in the file's own numbering of cells.
+    let replacements = match &split_nodes {
+        Some(split) => split.replacements(base, &keep),
+        None => HashMap::new(),
+    };
     if let Some(extra) = on_nodes {
         coordinates.extend(extra);
     }
@@ -264,21 +313,12 @@ fn read_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<
                     node[corner + 4] = (bottom * lines + line) as u32;
                 }
                 // A split node replaces its parent node in each cell it lists, and in no other: a cell that is not
-                // listed keeps the parent node. A listed cell that has no corner at the parent is a file that
-                // contradicts itself, refused by name (a swap that found nothing would draw the cell unchanged).
+                // listed keeps the parent node. (Every swap finds its corner: a node whose cell has none was set aside.)
                 if let Some(swaps) = replacements.get(&cell_index) {
                     for &(parent, split) in swaps {
-                        let Some(corner) = node.iter().position(|n| *n == parent) else {
-                            return Err(Error::malformed(
-                                at,
-                                format!(
-                                    "split node {} lists cell {cell_index}, which has no corner at its parent \
-                                     node {parent}",
-                                    split as usize - base
-                                ),
-                            ));
-                        };
-                        node[corner] = split;
+                        if let Some(corner) = node.iter().position(|n| *n == parent) {
+                            node[corner] = split;
+                        }
                     }
                 }
                 // Two reasons a cell has no shape, and both end the same way.
@@ -523,10 +563,9 @@ pub(crate) struct SplitNodes {
 }
 
 impl SplitNodes {
-    /// For each cell, which `(parent node, split node)` pairs apply to it, as indices into the nodes of the patch
-    /// (`base` coordinate-line nodes first, then the split nodes).
-    fn replacements(&self, base: usize, cells: usize, at: &str) -> Result<HashMap<usize, Vec<(u32, u32)>>> {
-        let mut swaps: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+    /// Refuse indices that no reading could place: a parent past the nodes of the coordinate lines, a cell past the grid.
+    /// Those say the file cannot be read, where an inconsistent split node says the node is wrong.
+    fn check(&self, base: usize, cells: usize, at: &str) -> Result<()> {
         for (split, (parent, listed)) in self.parents.iter().zip(&self.cells).enumerate() {
             if *parent >= base {
                 return Err(Error::malformed(
@@ -541,13 +580,28 @@ impl SplitNodes {
                         format!("split node {split} lists cell {cell}, past the {cells} cell(s) of the grid"),
                     ));
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// For each cell, which `(parent node, split node)` pairs apply to it, as indices into the nodes of the patch
+    /// (`base` coordinate-line nodes first, then the split nodes). A split node that is not kept applies to no cell:
+    /// the whole node is set aside, never a part of it.
+    fn replacements(&self, base: usize, keep: &[bool]) -> HashMap<usize, Vec<(u32, u32)>> {
+        let mut swaps: HashMap<usize, Vec<(u32, u32)>> = HashMap::new();
+        for (split, (parent, listed)) in self.parents.iter().zip(&self.cells).enumerate() {
+            if !keep[split] {
+                continue;
+            }
+            for cell in listed {
                 swaps
                     .entry(*cell)
                     .or_default()
                     .push((*parent as u32, (base + split) as u32));
             }
         }
-        Ok(swaps)
+        swaps
     }
 }
 

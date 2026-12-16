@@ -505,20 +505,49 @@ mod v201 {
         );
     }
 
-    /// A listed cell with no corner at the parent node is a file that contradicts itself.
+    /// A split node with a listed cell that has no corner at its parent node contradicts the grid: it is **set aside
+    /// whole** (its other cell keeps the parent node too), the grid is read, and a note names the node.
     ///
-    /// Cell 0 does not touch node 6 (the split line, used by column 1).
+    /// Node 1 (parent 6, the split line) also lists cell 0, which has no corner on line 6. Node 0 is consistent and
+    /// is applied: cell 0 has the corner (100,0,150), and cell 1, whose node 1 is set aside, keeps the node 6 at
+    /// (110,50,0) and takes the node 14 at (100,0,150).
     ///
-    /// Break it: let the swap find nothing and carry on (replace the `let Some(corner) ... else` by `if let`).
+    /// Break it: apply a node to the cells that do have its parent (drop `keep[split]` in `replacements`): cell 1 gets
+    /// (110,50,120). Or drop the corner test in `read_noted`: the node is applied.
     #[test]
-    fn a_listed_cell_with_no_corner_at_the_parent_is_refused() {
+    fn a_node_with_a_cell_that_lacks_its_parent_is_set_aside_with_a_note() {
         let mut wrong = case(Placement::Additional);
         wrong.nodes[1].cells = vec![0, 1];
-        let message = said(draw(&wrong));
+        let found = draw(&wrong).expect("the grid is read, without the node");
+        let cell_1 = sorted(vec![
+            [100.0, 0.0, 0.0],
+            [200.0, 0.0, 0.0],
+            [200.0, 50.0, 0.0],
+            [110.0, 50.0, 0.0],
+            [100.0, 0.0, 150.0],
+            [200.0, 0.0, 200.0],
+            [200.0, 50.0, 200.0],
+            [110.0, 50.0, 200.0],
+        ]);
+        assert_eq!(drawn(&found).0, vec![cell_0(), cell_1]);
+        let notes = Readers::builtin().notes(&grid(&wrong), &arrays(&wrong));
         assert!(
-            message.contains("split node 1 lists cell 0, which has no corner at its parent node 6"),
-            "{message}"
+            notes.iter().any(|note| note.contains("1 of the 2 split nodes are not applied")
+                && note.contains("split node 1 (a listed cell has no corner at its parent node)")),
+            "{notes:?}"
         );
+    }
+
+    /// More than half of the split nodes inconsistent is not this layout: refused by name.
+    ///
+    /// Break it: use `>=` or a larger share in the test of the half (`set_aside.len() * 2 > split.count`).
+    #[test]
+    fn more_than_half_inconsistent_is_refused() {
+        let mut wrong = case(Placement::Additional);
+        wrong.nodes[0].parent = 6;
+        wrong.nodes[1].cells = vec![0, 1];
+        let message = said(draw(&wrong));
+        assert!(message.contains("2 of the 2 split nodes are inconsistent"), "{message}");
     }
 
     /// A parent that is not a node of the coordinate lines, or a cell the grid does not have, is refused by number.
@@ -572,7 +601,7 @@ mod v201 {
     /// Break it: make `off_line` return nothing (or take a threshold of 1e9): the grid is drawn at wrong corners.
     #[test]
     fn points_off_their_lines_are_refused_by_name() {
-        let message = "do not lie on the coordinate lines of their parent nodes";
+        let message = "split nodes are inconsistent with the grid";
         let mut far = case(Placement::Appended);
         far.moved = vec![(0, [5000.0, 5000.0, 5000.0]), (1, [5000.0, 5000.0, 5000.0])];
         assert!(said(draw(&far)).contains(message));
@@ -587,19 +616,24 @@ mod v201 {
         assert!(draw(&standard).is_ok());
     }
 
-    /// One point of two off its line is drawn, and a note counts it (with the first indices).
+    /// One point of two off its line: the node is set aside whole (its cell keeps the parent node), the grid is
+    /// drawn, and a note counts it (with the first indices).
     ///
-    /// Break it: refuse as soon as one point is off (`>=` for `>` in the test of the half), or drop the note.
+    /// Break it: refuse as soon as one is off (`>=` for `>`), apply the node all the same (ignore `keep`), or drop the
+    /// note.
     #[test]
-    fn one_point_off_its_line_is_read_with_a_note() {
+    fn one_point_off_its_line_is_set_aside_with_a_note() {
         let mut one = case(Placement::Appended);
         one.moved = vec![(1, [5000.0, 5000.0, 5000.0])];
-        assert!(draw(&one).is_ok());
+        let found = draw(&one).expect("the grid is drawn");
+        let (corners, _) = drawn(&found);
+        assert!(!corners[1].contains(&[5000.0, 5000.0, 5000.0]), "{:?}", corners[1]);
+        assert!(corners[1].contains(&[110.0, 50.0, 0.0]), "the parent node is kept: {:?}", corners[1]);
+        assert!(corners[0].contains(&[100.0, 0.0, 150.0]), "node 0 is applied: {:?}", corners[0]);
         let notes = Readers::builtin().notes(&grid(&one), &arrays(&one));
         assert!(
-            notes
-                .iter()
-                .any(|note| note.contains("1 of the 2 split-node points") && note.contains("split node 1")),
+            notes.iter().any(|note| note.contains("1 of the 2 split nodes are not applied")
+                && note.contains("split node 1 (its point is not on the coordinate line")),
             "{notes:?}"
         );
     }

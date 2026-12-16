@@ -31,7 +31,10 @@ the object's metadata under `reading_notes` (every export carries it):
   p. 140). The points of the split nodes are the `AdditionalGridPoints` attached to nodes (Technical
   Usage Guide 2.2, Table 9, p. 139); a 2.0.1 package that instead appends them to `Points` is read the
   same way, and the note says so. The `SplitFaces` are not read (the cells are drawn from their corners,
-  which the split nodes place); the note says so too;
+  which the split nodes place); the note says so too. A split node that contradicts the grid (a listed
+  cell with no corner at its parent node, or, for points appended to `Points`, a point off the
+  coordinate line of its parent node) is **not applied**, whole, and the note names it; more than
+  half of the split nodes in that state is refused (see Refused by name);
 - a blocked wellbore is drawn as the frame it extends (RESQML Technical Reference Guide
   2.2, `BlockedWellboreRepresentation`, section 12.1, p. 297); the grid cells it crosses are
   not drawn.
@@ -42,6 +45,8 @@ the object's metadata under `reading_notes` (every export carries it):
   pillars) or with `RadialGridIsComplete` set (a grid periodic in J, which has `Nj` pillars in J and not
   `Nj + 1`). Reading them is a design that has not been made; drawing the grid as if they were
   absent would draw wrong cells without a word;
+- an `IjkGridRepresentation` of which more than half of the split nodes contradict the grid, or whose split-node
+  indices are out of bounds;
 - a local grid (`ParentWindow`) whose parent has split nodes;
 - every other representation type (`RepresentationSetRepresentation`, the surface and
   volume frameworks, `StreamlinesRepresentation`, the truncated and unstructured
