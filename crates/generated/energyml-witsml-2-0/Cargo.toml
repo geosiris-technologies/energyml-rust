@@ -7,7 +7,7 @@
 [package]
 name = "energyml-witsml-2-0"
 description = "Rust bindings for witsml 2.0, generated from the Energistics XSD schemas."
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,4 +16,4 @@ repository.workspace = true
 [dependencies]
 energyml-core = { workspace = true }
 energyml-derive = { workspace = true }
-energyml-eml-2-1 = { path = "../energyml-eml-2-1", version = "0.4.0" }
+energyml-eml-2-1 = { path = "../energyml-eml-2-1", version = "0.4.1" }

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-sheet-v0.4.0...energyml-sheet-v0.4.1) - 2026-12-03
+
+### Added
+
+- *(domain)* one reading of the values along a well frame
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Fixed
 
 - *(sheet)* `intervals` and `intervals from datum` are asked through `IndexableElement::is_frame_interval`

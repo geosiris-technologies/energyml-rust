@@ -1,7 +1,7 @@
 [package]
 name = "energyml-geostat"
 description = "Domain-neutral interpolation and meshing algorithms (IDW, kriging, RBF, MBA, triangulation, iso-contours, ...). Depends on no EnergyML crate."
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

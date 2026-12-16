@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-section-v0.4.0...energyml-section-v0.5.0) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(build)* contacts by category or by threshold, along the trajectory
+- *(section)* adjustable limit lines and a ramp legend
+
+### Fixed
+
+- *(section)* the same wellbore in two packages is two wells, not one
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Added
 
 - *(section)* a stretch of a painted well that the paint has no value for is drawn as an unpainted well is (the view's colour, or its strata with `strata_for_unpainted`) instead of being left empty; `paint::gaps` names the stretches

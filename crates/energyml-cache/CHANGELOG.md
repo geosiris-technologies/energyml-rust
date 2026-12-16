@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cache-v0.4.0...energyml-cache-v0.4.1) - 2026-12-03
+
+### Added
+
+- *(domain)* category colours from their lookup table, and limits along a well
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
 ### Fixed
 
 - *(cache)* a category property is painted by the `ColorInformation` on its table before its kind and above, in the scene's `Cache::decision` as in `of_package` and `decisions_of` (issue 35)

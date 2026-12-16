@@ -12,7 +12,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(geometry)* a `SubRepresentation` of cells that names cells with no geometry in its support (undefined or unlocated) is drawn without them and a note counts them, where it was refused whole; one none of whose cells has a geometry is still refused
 
 - *(geometry)* an `IjkGridRepresentation` with `IjGaps` or with `RadialGridIsComplete` true is refused by that name, where both were refused by a count of points that accused the file
-- *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
 
 ### Fixed
 
@@ -26,6 +25,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(geometry)* a `BlockedWellboreRepresentation` (RESQML 2.0.1 and 2.2) and a `SeismicWellboreFrameRepresentation` (RESQML 2.2) are read like the `WellboreFrameRepresentation` they extend; a blocked wellbore is drawn without the cells it crosses, and says so
 - *(geometry)* `RepresentationReader::notes` and `scene::READING_NOTES`: what a read assumed or left out without refusing, recorded in the object's metadata; a trajectory with no `Geometry`, and the frames hung on it, say that they are read vertical from their datum
 - *(geometry)* `scene::of_package` lists in `refused` a representation type no reader reads (a type whose name ends in `Representation`), with its type; a CRS, a property or any other object stays out
+
+## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-geometry-v0.4.0...energyml-geometry-v0.4.1) - 2026-12-03
+
+### Added
+
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(build)* contacts by category or by threshold, along the trajectory
+
+### Fixed
+
+- *(geometry)* read a WellboreMarkerFrameRepresentation like the frame it extends
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+
+### Changed
+
+- *(geometry)* the ramp of a scene's legend takes its colours from `energyml_domain::color::ValueColours`, the one door from a value to a colour (ADR 0056); the same colours
+
+### Added
+
 - *(geometry)* a `WellboreMarkerFrameRepresentation` (RESQML 2.0.1 and the 2.2 draft) is read like the `WellboreFrameRepresentation` it extends: one node per `NodeMd` on its `Trajectory`, same reader and same declared node count
 - *(geometry)* `well::along_hole` and `well::AlongHole`: the one door for the point of a trajectory at a measured depth - its line when it has a `Geometry`, the vertical read from its datum (flagged `is_assumed`) when it has none; `well::frame` places its nodes through it; `well::path_of` keeps refusing the second case
 

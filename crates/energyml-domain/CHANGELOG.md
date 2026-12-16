@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-domain-v0.4.0...energyml-domain-v0.5.0) - 2026-12-03
+
+### Added
+
+- *(build)* import interpretation exports - shared surveys, well markers, faults
+- *(build)* seismic-horizon, a horizon export written on its survey
+- *(domain)* warn when a released RESQML 2.2 package names a draft colour map element
+- *(views)* paint the wells of a section by a property, through one colour door
+- *(build)* contacts by category or by threshold, along the trajectory
+- *(domain)* category colours from their lookup table, and limits along a well
+- *(domain)* one reading of the values along a well frame
+
+### Fixed
+
+- *(build)* read every record of an OpenWorks export, and an empty value
+- *(domain)* a hue written as a fraction of a turn is not a finding
+- *(build)* every activity follows its template, and a stale template is replaced
+
+### Other
+
+- one version per crate
+- 0.5.0-alpha.1
+- *(domain)* a neutral name for the map of hues in turns
+
 ### Added
 
 - *(domain)* `color::ValueColours`, `ColourSource` and `ColourRefusal`: the one door from a value to a colour - a constant, a discrete map read by exact key with a palette over the keys for the missing ones, a measure on the file's scale, a palette on the caller's extent, a missing value by `NullColor`; the units of a wellbore go through it; ADR 0056

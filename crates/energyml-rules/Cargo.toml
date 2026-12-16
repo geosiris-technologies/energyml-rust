@@ -1,7 +1,7 @@
 [package]
 name = "energyml-rules"
 description = "The house rules: what this library decides where the specification is silent, ambiguous or interpreted - a registry any crate can cite, no runtime dependency."
-version = "0.4.0"
+version = "0.4.1"
 edition.workspace = true
 rust-version.workspace = true
 # Spelled out, not inherited: wasm-pack does not resolve workspace inheritance
