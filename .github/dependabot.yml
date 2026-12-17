@@ -1,4 +1,8 @@
 version: 2
+# Every third-party release waits 30 days before Dependabot proposes it: a compromised or broken
+# release is usually found and yanked within that time. The cooldown applies to version updates
+# only; security updates (an advisory with a fixed version) still come at once. Our own crates
+# (energyml-*, retp-*, geosiris-*) are excluded from the wait.
 updates:
   # Rust dependencies (the generated crates are path dependencies and are not updated here).
   - package-ecosystem: cargo
@@ -7,6 +11,9 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 30
+      exclude: ["energyml*", "retp*", "geosiris*"]
     groups:
       cargo-minor-and-patch:
         update-types: [minor, patch]
@@ -17,6 +24,8 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 30
 
   # Python tooling of the bridge. TODO(verify): directory of the Python requirements, if any.
   - package-ecosystem: pip
@@ -24,3 +33,5 @@ updates:
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 30
