@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cli-v0.6.0...energyml-cli-v0.6.1) - 2026-12-17
+
+### Other
+
+- *(readme)* fix stale 0.3 version pins, name the hdf5 feature for the CLI, link issues
+
 ## [0.6.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cli-v0.5.0...energyml-cli-v0.6.0) - 2026-12-17
 
 ### Added
