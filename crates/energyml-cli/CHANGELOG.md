@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cli-v0.5.0...energyml-cli-v0.6.0) - 2026-12-17
+
+### Added
+
+- *(cli)* print the reading notes of each object in geometry
+
+### Other
+
+- merge main into dev, the release of 2026-12-03
+
 ## [0.5.0](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-cli-v0.4.0...energyml-cli-v0.5.0) - 2026-12-03
 
 ### Added
