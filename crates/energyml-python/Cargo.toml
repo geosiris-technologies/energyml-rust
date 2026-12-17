@@ -36,7 +36,7 @@ crate-type = ["cdylib", "rlib"]
 # `tests/scope.rs` reads this table and goes red if either shows up in it.
 [dependencies]
 energyml-core = { path = "../energyml-core", version = "0.4.2" }
-energyml-schemas = { path = "../energyml-schemas", version = "0.4.2", features = ["all"] }
+energyml-schemas = { path = "../energyml-schemas", version = "0.4.3", features = ["all"] }
 energyml-storage = { path = "../energyml-storage", version = "0.4.2" }
 # **What the other libraries return and a raw array does not say**: the points
 # of a representation, its topology, the values hanging on it. All of it is

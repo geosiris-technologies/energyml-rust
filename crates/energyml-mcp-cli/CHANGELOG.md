@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-mcp-cli-v0.4.2...energyml-mcp-cli-v0.4.3) - 2026-12-17
+
+### Other
+
+- updated the following local packages: energyml-schemas
+
 ## [0.4.2](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-mcp-cli-v0.4.1...energyml-mcp-cli-v0.4.2) - 2026-12-17
 
 ### Other
