@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- *(geometry)* a `SubRepresentation` of cells that names cells with no geometry in its support (undefined or unlocated) is drawn without them and a note counts them, where it was refused whole; one none of whose cells has a geometry is still refused
+
+- *(geometry)* an `IjkGridRepresentation` with `IjGaps` or with `RadialGridIsComplete` true is refused by that name, where both were refused by a count of points that accused the file
+
+### Fixed
+
+- *(geometry)* a `PolylineRepresentation` states its `IsClosed` (both RESQML versions): a closed polyline is drawn and exported with the segment back to its first node, as a closed polyline of a set already was
+- *(geometry)* a per-cell property of a grid with undefined cells is attached: its one value per cell number is gathered onto the drawn cells (`Geometry::cell_numbers`, the inverse of `Geometry::locate_cell`, which a sub-representation of cells reads through); any other length, the drawn cell count included, is refused with both counts
+
+### Added
+
+- *(geometry)* an `IjkGridRepresentation` with split nodes (`SplitNodes` in RESQML 2.0.1, `SplitNodePatch` in 2.2) is drawn: the points of the split nodes are read from the `AdditionalGridPoints` attached to nodes (or, failing those, from the end of `Points` when the count says so, each point being measured against the coordinate line of its parent node); a split node that contradicts the grid (a listed cell with no corner at its parent node, or a point off its line) is set aside whole, its cells keep their parent node and a note names it; more than half set aside is refused, and each cell listed in `CellsPerSplitNode` takes its split node in place of the corner at the parent node; the count of points is checked with the split nodes added. `SplitFaces` are not read, and a note says so. A local grid on a parent with split nodes is refused by name (closes #43)
+
+- *(geometry)* a `BlockedWellboreRepresentation` (RESQML 2.0.1 and 2.2) and a `SeismicWellboreFrameRepresentation` (RESQML 2.2) are read like the `WellboreFrameRepresentation` they extend; a blocked wellbore is drawn without the cells it crosses, and says so
+- *(geometry)* `RepresentationReader::notes` and `scene::READING_NOTES`: what a read assumed or left out without refusing, recorded in the object's metadata; a trajectory with no `Geometry`, and the frames hung on it, say that they are read vertical from their datum
+- *(geometry)* `scene::of_package` lists in `refused` a representation type no reader reads (a type whose name ends in `Representation`), with its type; a CRS, a property or any other object stays out
+
 ## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-geometry-v0.4.0...energyml-geometry-v0.4.1) - 2026-12-03
 
 ### Added

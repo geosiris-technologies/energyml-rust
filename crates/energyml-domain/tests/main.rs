@@ -36,6 +36,7 @@ mod forest;
 mod frame_values;
 mod geolts;
 mod geometry_local_crs;
+mod growing;
 mod identity_guard;
 mod inherit;
 mod integrity;

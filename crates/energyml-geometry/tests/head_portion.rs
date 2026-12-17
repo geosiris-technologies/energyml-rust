@@ -435,3 +435,148 @@ fn a_first_node_above_the_lines_start_joins_the_datum_straight() {
     assert_eq!(head.points(), &[[0.0, 0.0, 0.0], first_node][..]);
     assert!(!head.is_described());
 }
+
+/// A blocked wellbore (RESQML 2.0.1) is read as the frame it extends, and **says** that its cells are not drawn: a
+/// success with a note, which is neither a refusal nor a silence.
+///
+/// Expected numbers: a blocked wellbore extends `WellboreFrameRepresentation` (RESQML TRG 2.2 section 12.1, p. 297),
+/// so the same `NodeMd` on the same trajectory give the same points as the frame.
+///
+/// Break it: remove the `BlockedWellboreRepresentation` entry from `builtin_readers` and `geometry::of` fails with
+/// "not evaluated yet"; or give it `crate::well::frame_notes` instead of `blocked_notes` and the note about the cells
+/// goes missing.
+#[test]
+fn a_blocked_wellbore_is_drawn_as_its_frame_and_says_its_cells_are_left_out() {
+    use energyml_resqml_2_0_1::BlockedWellboreRepresentation;
+
+    let site = Site {
+        crs: vec![crs_a()],
+        datum: Some(datum(A, [0.0, 0.0, 0.0])),
+        trajectory: trajectory(10.0, 10.0, A),
+    };
+    let equivalent = frame(35.0);
+    let blocked = BlockedWellboreRepresentation {
+        uuid: "88888888-8888-4888-8888-888888888888".to_string(),
+        node_count: equivalent.node_count,
+        node_md: equivalent.node_md.clone(),
+        trajectory: dor(T),
+        cell_count: 1,
+        ..Default::default()
+    };
+
+    assert!(geometry::is_supported(&blocked));
+    assert!(geometry::supports("BlockedWellboreRepresentation"));
+    let expected = geometry::of(&equivalent, &site).unwrap();
+    let found = geometry::of(&blocked, &site).unwrap();
+    assert_eq!(found.patches[0].points.len(), 2);
+    for (got, want) in found.patches[0].points.iter().zip(&expected.patches[0].points) {
+        assert!(close(*got, *want), "{got:?} vs {want:?}");
+    }
+    assert_eq!(geometry::declared_nodes(&blocked), Some(2));
+
+    let object = scene::object_of(&blocked, &site, FRAME_URI).unwrap();
+    let said = object
+        .metadata
+        .get(scene::READING_NOTES)
+        .expect("the cells are said");
+    assert!(said.contains("cells the well crosses are not drawn"), "{said}");
+    // The trajectory has a `Geometry`: nothing else is assumed.
+    assert!(!said.contains("vertical"), "{said}");
+}
+
+/// A seismic wellbore frame (RESQML 2.2) is read as the frame it extends: the node times do not move a node.
+///
+/// Expected numbers: it extends `WellboreFrameRepresentation` (RESQML TRG 2.2 section 12.9, p. 305), the same `NodeMd`
+/// on the same trajectory. It states nothing left out, so it has no note.
+///
+/// Break it: remove the `SeismicWellboreFrameRepresentation` entry from `builtin_readers`.
+#[test]
+fn a_seismic_wellbore_frame_is_read_like_a_frame() {
+    use energyml_eml_2_3::{
+        AbstractFloatingPointArray, DataObjectReference, FloatingPointConstantArray,
+        FloatingPointLatticeArray,
+    };
+    use energyml_resqml_2_2::SeismicWellboreFrameRepresentation;
+
+    let site = Site {
+        crs: vec![crs_a()],
+        datum: Some(datum(A, [0.0, 0.0, 0.0])),
+        trajectory: trajectory(10.0, 10.0, A),
+    };
+    let seismic = SeismicWellboreFrameRepresentation {
+        uuid: "77777777-7777-4777-8777-777777777777".to_string(),
+        node_count: 2,
+        node_md: Some(AbstractFloatingPointArray::FloatingPointLatticeArray(
+            FloatingPointLatticeArray {
+                start_value: 35.0,
+                offset: vec![FloatingPointConstantArray {
+                    value: 25.0,
+                    count: 1,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )),
+        trajectory: DataObjectReference {
+            uuid: T.to_string(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    assert!(geometry::is_supported(&seismic));
+    let expected = geometry::of(&frame(35.0), &site).unwrap();
+    let found = geometry::of(&seismic, &site).unwrap();
+    assert_eq!(found.patches[0].points.len(), 2);
+    for (got, want) in found.patches[0].points.iter().zip(&expected.patches[0].points) {
+        assert!(close(*got, *want), "{got:?} vs {want:?}");
+    }
+    assert_eq!(geometry::declared_nodes(&seismic), Some(2));
+    let object = scene::object_of(&seismic, &site, FRAME_URI).unwrap();
+    assert_eq!(object.metadata.get(scene::READING_NOTES), None);
+}
+
+/// A site whose trajectory states **no `Geometry`**: only a depth interval and its datum, read as a vertical well.
+fn vertical_site() -> Site {
+    let mut trajectory = trajectory(0.0, 0.0, A);
+    trajectory.geometry = None;
+    Site {
+        crs: vec![crs_a()],
+        datum: Some(datum(A, [0.0, 0.0, 0.0])),
+        trajectory,
+    }
+}
+
+/// A trajectory with no `Geometry` is drawn vertical from its datum, and **each object says so**: the trajectory, and
+/// the frame hung on it. One with a `Geometry` says nothing.
+///
+/// Break it: drop `Some(crate::well::trajectory_notes)` from the trajectory entry of `builtin_readers` (or
+/// `frame_notes` from the frame's) and the matching assertion fails; make `trajectory_notes` always answer and the
+/// last one does.
+#[test]
+fn a_well_with_no_geometry_says_it_is_read_vertical() {
+    let site = vertical_site();
+    let equivalent = frame(35.0);
+
+    let line = scene::object_of(&site.trajectory, &site, FRAME_URI).unwrap();
+    let said = line
+        .metadata
+        .get(scene::READING_NOTES)
+        .expect("the trajectory says it");
+    assert!(said.starts_with("hypothesis: vertical"), "{said}");
+
+    let hung = scene::object_of(&equivalent, &site, FRAME_URI).unwrap();
+    let said = hung
+        .metadata
+        .get(scene::READING_NOTES)
+        .expect("the frame says it");
+    assert!(said.starts_with("hypothesis: vertical"), "{said}");
+
+    let described = Site {
+        crs: vec![crs_a()],
+        datum: Some(datum(A, [0.0, 0.0, 0.0])),
+        trajectory: trajectory(10.0, 10.0, A),
+    };
+    let object = scene::object_of(&described.trajectory, &described, FRAME_URI).unwrap();
+    assert_eq!(object.metadata.get(scene::READING_NOTES), None);
+}

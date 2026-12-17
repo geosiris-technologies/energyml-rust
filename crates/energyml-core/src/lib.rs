@@ -16,6 +16,8 @@
 //! - [`validate`] - structural validation from the schema, plus a hook for
 //!   business rules.
 //! - [`registry`] - create and read objects by content type or qualified type.
+//! - [`growing`] - which registered types are growing data objects, where their
+//!   parts are and how they are indexed, read from the type metadata alone.
 //! - [`identity_owned`] - references attributed to the data object that writes
 //!   them, stopping at nested data objects.
 //! - [`relations`] - where a type holds other data objects by value, and where it
@@ -42,6 +44,7 @@ pub mod color;
 #[cfg(feature = "json")]
 pub mod docs;
 pub mod error;
+pub mod growing;
 pub mod identifiers;
 pub mod identity;
 pub mod identity_owned;

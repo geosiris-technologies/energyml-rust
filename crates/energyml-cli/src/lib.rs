@@ -2011,6 +2011,12 @@ fn geometry(args: GeometryArgs, modes: Modes) -> Result<()> {
             shape.point_count()
         );
 
+        // What the read assumed or left out, as the scene recorded it (`scene::READING_NOTES`): printed, never
+        // collected again here.
+        if let Some(notes) = object.metadata.get(scene::READING_NOTES) {
+            println!("    note: {notes}");
+        }
+
         // Said out loud, because it is the difference between what the file
         // holds and what an export will contain. A node whose coordinates are
         // NaN is a null the standard defines and a position no format can

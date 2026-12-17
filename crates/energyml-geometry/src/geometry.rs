@@ -20,6 +20,16 @@
 //! | `DeviationSurveyRepresentation` (RESQML 2.0.1) | its stations, placed by minimum curvature from its `MdDatum` |
 //! | `UnstructuredGridRepresentation` | cells of explicit faces, faces of explicit nodes |
 //! | `SubRepresentation` | elements picked out of another representation |
+//! | `WellboreFrameRepresentation`, `WellboreMarkerFrameRepresentation`, `SeismicWellboreFrameRepresentation` | the trajectory evaluated at the frame's measured depths |
+//! | `BlockedWellboreRepresentation` | the same, **without the cells the well crosses**; a note says so |
+//! | `PlaneSetRepresentation`, `GridConnectionSetRepresentation` | planes and connection faces |
+//!
+//! What a read **assumed or left out** without refusing - a well read vertical for want of a `Geometry`, a blocked
+//! wellbore drawn without its cells - is said by [`RepresentationReader::notes`], and a scene records it under
+//! [`crate::scene::READING_NOTES`]. An `IjkGridRepresentation` with `IjGaps` or `RadialGridIsComplete` set is refused by
+//! that name; one with split nodes (`SplitNodes`, `SplitNodePatch`) is drawn, and a note says what was not read. The
+//! full list is in the book
+//! (`docs/representations.md`).
 //!
 //! A grid with no geometry of its own is not in that list and is not missing
 //! from it: a **local grid** derives its points from its parent's window, which
@@ -384,6 +394,24 @@ impl Topology {
         }
     }
 
+    /// How many cell **numbers** this topology spans: the cells of the grid it
+    /// was read from, undefined ones included.
+    ///
+    /// Equal to [`Topology::cell_count`] unless a grid dropped cells, in which
+    /// case it is `Ni x Nj x Nk` (RESQML TRG v2.2, section 5.1, printed page 93:
+    /// `CellGeometryIsDefined` is grid metadata and the grid keeps its cells).
+    /// A per-cell property and a sub-representation both have one value or one
+    /// index per **number**, so both read through this and
+    /// [`Geometry::cell_numbers`] / [`Geometry::locate_cell`].
+    pub fn numbering_span(&self) -> usize {
+        match self {
+            Topology::Hexahedra {
+                dimensions, index, ..
+            } if !index.is_empty() => dimensions.iter().product(),
+            _ => self.cell_count(),
+        }
+    }
+
     /// Where the cell RESQML numbers `cell` sits in this topology, if it is here.
     ///
     /// `None` for a cell the reader dropped - undefined, or with no located
@@ -448,6 +476,56 @@ impl Geometry {
                 })
             })
             .collect()
+    }
+
+    /// How many cell numbers the patches span, in the numbering their grid
+    /// gave them - [`Topology::numbering_span`] summed. What a per-cell
+    /// property of a grid with undefined cells has one value for, where
+    /// [`Geometry::cell_count`] is only the cells drawn.
+    pub fn numbering_span(&self) -> usize {
+        self.patches
+            .iter()
+            .map(|patch| patch.topology.numbering_span())
+            .sum()
+    }
+
+    /// The number of each drawn cell, in drawing order (the order of
+    /// [`Geometry::cell_count`]): patch after patch, `start + cell_at(at)`
+    /// where `start` is where the patch's numbers begin. On a shape with no
+    /// hole this is `0..cell_count`.
+    ///
+    /// The one place a value indexed by number is gathered onto the drawn
+    /// cells: `values[number]` for each entry. [`Geometry::locate_cell`] is its
+    /// inverse.
+    pub fn cell_numbers(&self) -> Vec<usize> {
+        let mut out = Vec::with_capacity(self.cell_count());
+        let mut start = 0usize;
+        for patch in &self.patches {
+            let topology = &patch.topology;
+            for at in 0..topology.cell_count() {
+                out.push(start + topology.cell_at(at).unwrap_or(at as u32) as usize);
+            }
+            start += topology.numbering_span();
+        }
+        out
+    }
+
+    /// Where the cell numbered `number` is drawn: the patch, and the position
+    /// in that patch's cells. `None` for a number the shape does not draw
+    /// (undefined cell, or past the end) - an answer, not a failure.
+    pub fn locate_cell(&self, number: usize) -> Option<(usize, usize)> {
+        let mut start = 0usize;
+        for (patch_at, patch) in self.patches.iter().enumerate() {
+            let span = patch.topology.numbering_span();
+            if number < start + span {
+                return patch
+                    .topology
+                    .position_of((number - start) as u32)
+                    .map(|position| (patch_at, position));
+            }
+            start += span;
+        }
+        None
     }
 
     /// Total number of **cells**, whatever kind of cell this shape has.
@@ -948,6 +1026,9 @@ pub fn declared_nodes(representation: &dyn Reflect) -> Option<u64> {
 /// across versions by construction, so these cover RESQML 2.0.1 and 2.2 alike,
 /// and the next release too unless it respells the insides.
 pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
+    /// What a concept says it assumed or left out while being read.
+    type NotesFn = fn(&dyn Reflect, &dyn ValueSource) -> Vec<String>;
+
     /// A reader defined by a concept name and a function.
     struct Builtin {
         name: &'static str,
@@ -958,6 +1039,9 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         /// `None` here means the concept says nothing a listing could use, and
         /// most of them do not - see [`RepresentationReader::declared_nodes`].
         nodes: Option<fn(&dyn Reflect) -> Option<u64>>,
+        /// What the read assumed or left out, when the concept has something to say
+        /// ([`RepresentationReader::notes`]).
+        notes: Option<NotesFn>,
     }
 
     impl RepresentationReader for Builtin {
@@ -973,6 +1057,11 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         fn declared_nodes(&self, representation: &dyn Reflect) -> Option<u64> {
             (self.nodes?)(representation)
         }
+        fn notes(&self, representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+            self.notes
+                .map(|notes| notes(representation, source))
+                .unwrap_or_default()
+        }
     }
 
     macro_rules! reader {
@@ -980,11 +1069,15 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
             reader!($key, $f, None)
         };
         ($key:literal, $f:path, $nodes:expr) => {
+            reader!($key, $f, $nodes, None)
+        };
+        ($key:literal, $f:path, $nodes:expr, $notes:expr) => {
             Box::new(Builtin {
                 name: $key,
                 key: $key,
                 read: $f,
                 nodes: $nodes,
+                notes: $notes,
             }) as Box<dyn RepresentationReader>
         };
     }
@@ -1007,7 +1100,8 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         reader!(
             "WellboreFrameRepresentation",
             crate::well::frame,
-            Some(stated_node_count)
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
         ),
         // A marker frame extends the frame (RESQML 2.0.1 and the 2.2 draft;
         // final 2.2 replaced it by WITSML `WellboreMarker`): the same
@@ -1017,15 +1111,46 @@ pub(crate) fn builtin_readers() -> Vec<Box<dyn RepresentationReader>> {
         reader!(
             "WellboreMarkerFrameRepresentation",
             crate::well::frame,
-            Some(stated_node_count)
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
         ),
-        reader!("IjkGridRepresentation", crate::ijk::read),
+        // A seismic frame (RESQML 2.2) extends the frame the same way: the
+        // same `NodeMd` on the same `Trajectory`, plus the seismic times its
+        // nodes are tied to. The times do not move a node.
+        reader!(
+            "SeismicWellboreFrameRepresentation",
+            crate::well::frame,
+            Some(stated_node_count),
+            Some(crate::well::frame_notes)
+        ),
+        // A blocked wellbore (RESQML 2.0.1 and 2.2) extends the frame too: its
+        // nodes are where the well enters and leaves the grid cells it
+        // crosses. It is drawn as that frame, **without the cells**, and says
+        // so (`crate::well::blocked_notes`).
+        reader!(
+            "BlockedWellboreRepresentation",
+            crate::well::frame,
+            Some(stated_node_count),
+            Some(crate::well::blocked_notes)
+        ),
+        reader!(
+            "IjkGridRepresentation",
+            crate::ijk::read,
+            None,
+            Some(crate::ijk::notes)
+        ),
         reader!(
             "WellboreTrajectoryRepresentation",
             trajectory,
-            Some(trajectory_nodes)
+            Some(trajectory_nodes),
+            Some(crate::well::trajectory_notes)
         ),
-        reader!("SubRepresentation", crate::parent::sub_representation),
+        reader!(
+            "SubRepresentation",
+            crate::parent::sub_representation,
+            None,
+            Some(crate::parent::sub_notes)
+        ),
         reader!(
             "UnstructuredGridRepresentation",
             crate::unstructured::read,
@@ -1292,9 +1417,21 @@ fn polyline(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
     for (index, patch) in patches_of(representation, NODE_PATCH).into_iter().enumerate() {
         let at = format!("NodePatch[{index}]");
         let points = patch_points(&patch, source, &at)?;
-        // One patch is one run of consecutive nodes. `IsClosed` says whether
-        // the last joins the first, and it is left to the caller - see
-        // `Topology::Polylines`.
+        // One patch is one run of consecutive nodes, and `IsClosed` says
+        // whether the last joins the first (RESQML TRG v2.2, section 11.15,
+        // printed page 284). It is the object's, not the patch's: every patch
+        // of the polyline carries it. A ring whose last node already repeats
+        // its first gets a zero-length closing segment, which is harmless.
+        //
+        // `IsClosed` is a required boolean in both schema versions, so an
+        // absent element cannot be told from `false` once parsed; the reader
+        // only states what the object holds.
+        let closed = matches!(
+            representation.field_ignore_case("IsClosed"),
+            Some(energyml_core::value::FieldValue::Scalar(
+                energyml_core::value::Scalar::Bool(true)
+            ))
+        );
         let length = points.len() as u32;
         let start = node_offset;
         node_offset += points.len();
@@ -1303,7 +1440,7 @@ fn polyline(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<Ve
             node_offset: start,
             points,
             topology: Topology::Polylines(vec![length]),
-            closed: Vec::new(),
+            closed: vec![closed],
         });
     }
     Ok(out)

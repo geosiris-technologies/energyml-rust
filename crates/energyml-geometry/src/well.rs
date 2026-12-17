@@ -635,6 +635,46 @@ pub(crate) fn frame(representation: &dyn Reflect, source: &dyn ValueSource) -> R
     }])
 }
 
+/// The sentence a well read from its datum carries: the hole is **assumed** vertical.
+const VERTICAL_ASSUMED: &str = "hypothesis: vertical - the trajectory states no `Geometry`, so the well is read as a vertical \
+line down from its datum (one metre of depth per metre of measured depth), which is an assumption and not the file's statement";
+
+/// What a **trajectory** assumed: the vertical reading from its datum when it has no `Geometry` ([`along_hole`]).
+///
+/// Not a refusal: the reading is the one this module documents, and it is drawn. It is said, once per object, through
+/// [`crate::readers::RepresentationReader::notes`].
+pub(crate) fn trajectory_notes(representation: &dyn Reflect, _source: &dyn ValueSource) -> Vec<String> {
+    match crate::geometry::field_object(representation, "Geometry") {
+        Some(_) => Vec::new(),
+        None => vec![VERTICAL_ASSUMED.to_string()],
+    }
+}
+
+/// What a **frame** assumed: the same sentence when its trajectory has no `Geometry`, since the frame's nodes are then
+/// placed on that vertical. Nothing when the trajectory cannot be fetched - [`frame`] refuses that by name.
+pub(crate) fn frame_notes(representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+    let Some(uri) = reference_of(representation, "Trajectory") else {
+        return Vec::new();
+    };
+    match source.object_at(&uri) {
+        Some(trajectory) => trajectory_notes(trajectory.as_reflect(), source),
+        None => Vec::new(),
+    }
+}
+
+/// What a **blocked wellbore** left out, besides what its frame assumed.
+///
+/// A blocked wellbore extends the frame (RESQML TRG 2.2 section 12.1, p. 297): it is drawn as that frame, its nodes the
+/// measured depths where the well enters and leaves the grid cells. The cells themselves - which grid, which cell, which
+/// faces - are information about a grid, not a shape of the well, and are not read here.
+pub(crate) fn blocked_notes(representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+    let mut notes = frame_notes(representation, source);
+    notes.push(
+        "drawn as the wellbore frame it extends: the grid cells the well crosses are not drawn".to_string(),
+    );
+    notes
+}
+
 /// How many points sample a deviated trajectory's head portion.
 ///
 /// Enough to show a bend without pretending to a precision the segment does

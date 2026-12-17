@@ -339,6 +339,7 @@ impl Lattice {
             return Err(Error::malformed(at, "a parent geometry with no `Points`"));
         };
 
+        crate::ijk::refuse_split_nodes_of_parent(geometry, at)?;
         // A fault crossing the window would give a child node two positions.
         // Checked before any point is read, so the refusal costs nothing.
         let pillars = (ni + 1) * (nj + 1);
@@ -622,7 +623,21 @@ pub(crate) fn sub_representation(
     representation: &dyn Reflect,
     source: &dyn ValueSource,
 ) -> Result<Vec<Patch>> {
+    sub_noted(representation, source).map(|(patches, _)| patches)
+}
+
+/// What a read of a sub-representation left out, in sentences ([`crate::readers::RepresentationReader::notes`]):
+/// the cells it names that have no geometry in the support. The read is made again to count them, and a read that
+/// fails says nothing here (its refusal is the answer).
+pub(crate) fn sub_notes(representation: &dyn Reflect, source: &dyn ValueSource) -> Vec<String> {
+    sub_noted(representation, source)
+        .map(|(_, notes)| notes)
+        .unwrap_or_default()
+}
+
+fn sub_noted(representation: &dyn Reflect, source: &dyn ValueSource) -> Result<(Vec<Patch>, Vec<String>)> {
     let at = "SubRepresentation";
+    let mut notes: Vec<String> = Vec::new();
     // 2.2 carries these on the object, 2.0.1 on the patch. Read both here and
     // let each patch prefer its own.
     let object_element = field_text(representation, "IndexableElement");
@@ -710,13 +725,14 @@ pub(crate) fn sub_representation(
             ))));
         };
 
-        let mut patch = select(support.as_reflect(), element, &indices, source, &where_)?;
+        let (mut patch, note) = select(support.as_reflect(), element, &indices, source, &where_)?;
+        notes.extend(note);
         patch.index = index;
         patch.node_offset = offset;
         offset += patch.points.len();
         out.push(patch);
     }
-    Ok(out)
+    Ok((out, notes))
 }
 
 /// The chosen elements of a support, as a patch of its own.
@@ -726,7 +742,7 @@ fn select(
     indices: &[i64],
     source: &dyn ValueSource,
     at: &str,
-) -> Result<Patch> {
+) -> Result<(Patch, Option<String>)> {
     use energyml_domain::property::IndexableElement::*;
 
     // The support's own count for this element, which is what the indices are
@@ -744,37 +760,100 @@ fn select(
     let (points, triangles) = geometry.merged();
 
     match element {
-        Nodes => Ok(Patch {
-            index: 0,
-            node_offset: 0,
-            points: indices.iter().map(|i| points[*i as usize]).collect(),
-            topology: Topology::Points,
-            closed: Vec::new(),
-        }),
+        Nodes => Ok((
+            Patch {
+                index: 0,
+                node_offset: 0,
+                points: indices.iter().map(|i| points[*i as usize]).collect(),
+                topology: Topology::Points,
+                closed: Vec::new(),
+            },
+            None,
+        )),
         Triangles => {
             let chosen: Vec<[u32; 3]> = indices.iter().map(|i| triangles[*i as usize]).collect();
-            Ok(compact(points, chosen))
+            Ok((compact(points, chosen), None))
         }
         Cells => {
-            let cells: Vec<[u32; 8]> = geometry
-                .patches
-                .iter()
-                .flat_map(|patch| match &patch.topology {
-                    Topology::Hexahedra { cells, .. } => cells.clone(),
-                    _ => Vec::new(),
-                })
-                .collect();
-            if cells.len() as i64 != available {
+            // **The indices are read in the support's own numbering, holes
+            // included.** RESQML TRG v2.2, §8.9 SubRepresentation (printed page
+            // 246): a sub-representation is "a set of potentially
+            // non-consecutive indices of the topological support of the
+            // representation". An undefined cell is still a cell of that
+            // support: `CellGeometryIsDefined` is "grid metadata" (§5.1, page
+            // 93), and the grid's cell count stays Ni x Nj x Nk. So an index
+            // is a cell *number*, not a position in the drawn cells: the
+            // reader drops the cells it cannot draw (`Topology::Hexahedra`
+            // `index`), and indexing the compacted list would pick the wrong
+            // cell after the first hole.
+            // TODO(verify): the TRG does not state in so many words that the
+            // numbering counts undefined cells; it follows from the grid
+            // keeping its Ni x Nj x Nk cells, and from the corpus indices
+            // never naming an undefined cell.
+            //
+            // The numbering is the geometry's own: `Geometry::locate_cell` is
+            // the one function that turns a cell number into a position, and
+            // the properties of a grid go through its twin
+            // `Geometry::cell_numbers`.
+            let spanned = geometry.numbering_span();
+            if spanned as i64 != available {
+                return Err(Error::malformed(
+                    at,
+                    format!("a support declaring {available} cell(s) and numbering {spanned}"),
+                ));
+            }
+            let mut chosen: Vec<[u32; 8]> = Vec::with_capacity(indices.len());
+            // **A cell with no geometry is left out, and said.** A sub-representation covers a region of the model,
+            // inactive cells included (a compartment names cells the grid marks undefined by the thousand), so
+            // naming one is not a fault of the file; and a cell with no geometry has nothing to draw, so leaving it
+            // out draws nothing false. What the file names and what is drawn differ, and the note counts the
+            // difference. Only a selection **none** of whose cells has a geometry is refused.
+            let mut left_out: Vec<usize> = Vec::new();
+            // Where each drawn cell sits in the list the file names: a per-cell property of a sub-representation has
+            // one value per **named** element, in the order of its indices (Technical Usage Guide v2.2, section 4.4,
+            // printed page 40: "a logical and ordered subset ... a list of simple topological element indices";
+            // section 4.2.2, page 56: "the slowest (first) array dimension is the number of elements in the
+            // representation"). Once cells are left out the position in the drawn cells is no longer that position.
+            let mut positions: Vec<u32> = Vec::new();
+            for (named, number) in indices.iter().enumerate() {
+                let number = *number as usize;
+                let found = geometry.locate_cell(number).and_then(|(patch, position)| {
+                    match &geometry.patches[patch].topology {
+                        Topology::Hexahedra { cells, .. } => cells.get(position).copied(),
+                        _ => None,
+                    }
+                });
+                match found {
+                    Some(cell) => {
+                        chosen.push(cell);
+                        positions.push(named as u32);
+                    }
+                    None => left_out.push(number),
+                }
+            }
+            if chosen.is_empty() && !left_out.is_empty() {
                 return Err(Error::malformed(
                     at,
                     format!(
-                        "a support declaring {available} cell(s) and drawing {}",
-                        cells.len()
+                        "none of the {} cell(s) named has a geometry in the support (the support marks them \
+                         undefined or no pillar of them is located), so there is nothing to draw",
+                        left_out.len()
                     ),
                 ));
             }
-            let chosen: Vec<[u32; 8]> = indices.iter().map(|i| cells[*i as usize]).collect();
+            let note = (!left_out.is_empty()).then(|| {
+                let first: Vec<String> = left_out.iter().take(5).map(|n| n.to_string()).collect();
+                format!(
+                    "{at}: {} of the {} cells named have no geometry in the support (undefined or unlocated) and \
+                     are not drawn (first: {}{})",
+                    left_out.len(),
+                    indices.len(),
+                    first.join(", "),
+                    if left_out.len() > first.len() { ", ..." } else { "" }
+                )
+            });
             let count = chosen.len();
+            let named = indices.len();
             let mut patch = compact_cells(points, chosen);
             // A sub-representation of cells is not an IJK box any more, so it
             // states its extent as a flat run rather than claiming dimensions
@@ -782,17 +861,29 @@ fn select(
             patch.topology = match patch.topology {
                 Topology::Hexahedra { cells, .. } => Topology::Hexahedra {
                     cells,
-                    dimensions: [count, 1, 1],
+                    // The extent is the named cells when some were left out, so a per-cell property (one value per
+                    // named cell) is read through the same numbering as a grid with holes: `index` says which
+                    // named cell each drawn one is.
+                    dimensions: if left_out.is_empty() {
+                        [count, 1, 1]
+                    } else {
+                        [named, 1, 1]
+                    },
                     // **The supporting grid's numbering does not survive here.**
                     // A sub-representation numbers *its own* elements from zero,
                     // and that is what a property on it lines up against;
                     // carrying the support's indices forward would hand a caller
-                    // numbers from another object.
-                    index: Vec::new(),
+                    // numbers from another object. Empty when nothing was left
+                    // out: a position *is* the number then.
+                    index: if left_out.is_empty() {
+                        Vec::new()
+                    } else {
+                        positions
+                    },
                 },
                 other => other,
             };
-            Ok(patch)
+            Ok((patch, note))
         }
         other => Err(Error::unsupported(
             "a sub-representation of an element with no geometry here",

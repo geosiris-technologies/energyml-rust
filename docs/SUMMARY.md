@@ -34,6 +34,7 @@
 # Reference
 
 - [Schemas and supported versions](schemas.md)
+- [Which representations are drawn](representations.md)
 - [How a colour is found](colour-inheritance.md)
 - [Tables, keys and links](tables.md)
 - [House rules](house-rules.md)

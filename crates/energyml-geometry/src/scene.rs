@@ -40,6 +40,12 @@ use crate::source::ValueSource;
 /// object that names no CRS: that case is legal and is not recorded.
 pub const CRS_UNREADABLE: &str = "crs_unreadable";
 
+/// The metadata key under which an object records what its reader **assumed or left out** - a well read vertical
+/// because its file states no geometry, a blocked wellbore drawn without its cells
+/// ([`RepresentationReader::notes`](crate::readers::RepresentationReader::notes)). The value is the sentences,
+/// separated by `"; "`. Absent when the read assumed nothing.
+pub const READING_NOTES: &str = "reading_notes";
+
 /// Which coordinates an exporter wants.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Placement {
@@ -443,6 +449,11 @@ pub fn object_of_with(
     if let Some(why) = crs_unreadable {
         metadata.insert(CRS_UNREADABLE, why);
     }
+    // What the read assumed or left out: said beside the shape, and not a refusal.
+    let notes = readers.notes(representation, source);
+    if !notes.is_empty() {
+        metadata.insert(READING_NOTES, notes.join("; "));
+    }
 
     Ok(SceneObject {
         uuid: energyml_core::identity::uuid_of_reflect(representation)
@@ -674,6 +685,17 @@ pub fn attributes_for(
     // Not the triangles of the merged mesh: a per-cell property of an IJK grid
     // has one value per **hexahedron**, and of a polyline set one per line.
     let cell_count = object.geometry.cell_count();
+    // How many cell numbers the grid spans: `cell_count` plus the undefined
+    // cells the reader did not draw. Equal to `cell_count` on any shape that
+    // dropped nothing.
+    let cell_span = object.geometry.numbering_span();
+    let fits = |elements: usize, components: u64, held: usize| {
+        matches!(
+            energyml_domain::property::count_fit(elements as u64, components, held as u64),
+            energyml_domain::property::CountFit::Fits
+                | energyml_domain::property::CountFit::OnePerElement { .. }
+        )
+    };
     // **One line, and only one**: a wellbore frame, whose `intervals` are its
     // segments (RESQML 2.2 Usage Guide §4.2.1, Table 1, p. 38: *"intervals -
     // wellbore frames, column-layer grids"*). Its geometry counts the whole
@@ -799,11 +821,21 @@ pub fn attributes_for(
             }
         }
 
+        let mut components = read.values_per_element().max(1);
+        // **A grid with undefined cells has one value per cell number, not per
+        // drawn cell** (RESQML TRG v2.2, section 5.1, page 93). When the
+        // values fit the numbering they are gathered onto the drawn cells
+        // below, through the same numbering a sub-representation reads its
+        // indices in. Where the grid dropped cells, **only** the declared count
+        // is accepted: a file that wrote values for the defined cells alone is
+        // malformed, and is refused rather than guessed.
+        let holes = scope == AttributeScope::Cells && cell_span != cell_count;
+        let per_number = holes && fits(cell_span, components, values.len());
         let expected = match scope {
             AttributeScope::Points => point_count,
+            AttributeScope::Cells if holes => cell_span,
             AttributeScope::Cells => cell_count,
         };
-        let mut components = read.values_per_element().max(1);
         // The corpus contains a property that declares two values per node and
         // stores one - the producer ignoring its own
         // `ValueCountPerIndexableElement`. The values are usable as scalars,
@@ -831,15 +863,48 @@ pub fn attributes_for(
             // exists for.
             refused.push(format!(
                 "`{}` has {} value(s) for {expected} {} × {components} component(s); it was not \
-                 attached, because lining it up would put values on elements they do not belong to",
+                 attached, because lining it up would put values on elements they do not belong to{}",
                 read.title.as_deref().unwrap_or(&read.uuid),
                 values.len(),
                 match scope {
                     AttributeScope::Points => "point(s)",
                     AttributeScope::Cells => "cell(s)",
+                },
+                if holes {
+                    format!(
+                        " (the grid declares {cell_span} cell(s) and {cell_count} of them are drawn; a \
+                         property holds one value per declared cell)"
+                    )
+                } else {
+                    String::new()
                 }
             ));
             continue;
+        }
+        if per_number {
+            // `cell_numbers` is the drawing order's numbers; the value of the
+            // cell numbered `n` is the `n`-th of the property.
+            let width = components as usize;
+            let mut gathered = Vec::with_capacity(cell_count * width);
+            let mut outside = None;
+            for number in object.geometry.cell_numbers() {
+                match values.get(number * width..(number + 1) * width) {
+                    Some(slice) => gathered.extend_from_slice(slice),
+                    None => {
+                        outside = Some(number);
+                        break;
+                    }
+                }
+            }
+            if let Some(number) = outside {
+                refused.push(format!(
+                    "`{}` has {} value(s) and the grid draws a cell numbered {number}, past them; it was not attached",
+                    read.title.as_deref().unwrap_or(&read.uuid),
+                    values.len()
+                ));
+                continue;
+            }
+            values = gathered;
         }
 
         out.push(Attribute {
@@ -1091,10 +1156,27 @@ pub fn of_package(
                 continue;
             }
         };
-        // Not a refusal and not a silence: a package is mostly objects that are
-        // not shapes at all - a CRS, an interpretation, a property - and
-        // listing those as refused would bury the ones that really are.
-        if !geometry::is_supported(object.as_reflect()) {
+        // A package is mostly objects that are not shapes at all - a CRS, an
+        // interpretation, a property - and listing those as refused would bury
+        // the ones that really are: they stay out, silently.
+        //
+        // **A representation is a shape**, though: a type whose name ends in
+        // `Representation` that no reader here reads is a model object that is
+        // *not drawn*, and a caller that never hears of it takes the package
+        // for complete. It is refused, with its type. The reader asked is the
+        // caller's registry, since a reader pushed there makes the type
+        // readable.
+        let type_key = object.as_reflect().type_info().type_key;
+        if !readers.handles(type_key) {
+            if summary.qualified_type.ends_with("Representation") {
+                let info = object.as_reflect().type_info();
+                out.refused.push(format!(
+                    "{}  {}  {}",
+                    summary.uuid,
+                    summary.qualified_type,
+                    Error::unsupported(info.type_key, info.name)
+                ));
+            }
             continue;
         }
         match object_of_with(readers, object.as_reflect(), source, &summary.uri, request.spec) {
