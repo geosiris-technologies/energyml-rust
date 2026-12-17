@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-schemas-v0.4.1...energyml-schemas-v0.4.2) - 2026-12-17
+
+### Other
+
+- updated the following local packages: energyml-core, energyml-eml-2-3, energyml-prodml-2-3, energyml-resqml-2-2, energyml-witsml-2-1, energyml-eml-2-0, energyml-eml-2-1, energyml-eml-2-2, energyml-prodml-2-0, energyml-prodml-2-2, energyml-resqml-2-0-1, energyml-resqml-2-2-dev3, energyml-witsml-2-0
+
 ## [0.4.1](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-schemas-v0.4.0...energyml-schemas-v0.4.1) - 2026-12-03
 
 ### Other

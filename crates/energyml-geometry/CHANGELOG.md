@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-geometry-v0.4.1...energyml-geometry-v0.4.2) - 2026-12-17
+
+### Added
+
+- *(geometry)* draw a sub-representation without its cells that have no geometry
+- *(geometry)* set aside split nodes that contradict the grid
+- *(geometry)* prove the split-node points found at the end of Points
+- *(geometry)* evaluate IJK grids with split nodes
+- *(geometry)* read blocked and seismic wellbore frames, and say what a read assumed
+
+### Fixed
+
+- *(geometry)* keep the place of each drawn cell in the list a sub-representation names
+- *(geometry)* list an unsupported representation in refused instead of skipping it
+- *(geometry)* refuse IJK grids with IjGaps, split nodes or a complete radial grid by name
+- *(geometry)* a per-cell property of a grid with undefined cells holds one value per declared cell, no other length
+- *(geometry)* a PolylineRepresentation reads its IsClosed
+- *(geometry)* per-cell properties of a grid with undefined cells are gathered through the one cell numbering
+- *(geometry)* a sub-representation of cells reads its indices in the numbering of its grid, holes included
+
+### Other
+
+- merge main into dev, the release of 2026-12-03
+- *(geometry)* format the split-node reader and drop a needless struct update
+- *(geometry)* format and name the notes function type
+- *(geometry)* drop an unused import
+
 ### Changed
 
 - *(geometry)* a `SubRepresentation` of cells that names cells with no geometry in its support (undefined or unlocated) is drawn without them and a note counts them, where it was refused whole; one none of whose cells has a geometry is still refused

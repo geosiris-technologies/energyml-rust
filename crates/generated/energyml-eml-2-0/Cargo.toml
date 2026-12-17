@@ -6,7 +6,7 @@
 [package]
 name = "energyml-eml-2-0"
 description = "Rust bindings for eml 2.0, generated from the Energistics XSD schemas."
-version = "0.4.1"
+version = "0.4.2"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

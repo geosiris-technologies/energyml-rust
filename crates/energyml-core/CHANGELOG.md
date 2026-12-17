@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2](https://github.com/geosiris-technologies/energyml-rust/compare/energyml-core-v0.4.1...energyml-core-v0.4.2) - 2026-12-17
+
+### Added
+
+- *(core)* Registry::growing, the growing data objects read from the type metadata
+
+### Other
+
+- *(growing)* mark the new growing types non_exhaustive before their first release
+
 ### Added
 
 - *(core)* `growing` and `Registry::growing`: which registered types are growing data objects, the element holding their parts, the part types and how a part is indexed, derived from the type metadata (the `base` chain to the EML abstract growing types) with no list of types; a type that derives from a growing base and cannot be resolved is refused with its reason
