@@ -150,4 +150,4 @@ If you use this software in research, please cite it with the metadata in [CITAT
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Security issues: [SECURITY.md](SECURITY.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Bugs and questions: [GitHub issues](https://github.com/geosiris-technologies/energyml-rust/issues). Security issues: [SECURITY.md](SECURITY.md).
