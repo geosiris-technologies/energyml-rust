@@ -3,7 +3,7 @@
 The `energyml` command, and its short alias `enyml`: inspect, validate, export, repair and create EnergyML packages from a terminal. The CLI parses arguments and prints; every check and operation lives in the libraries. It is built with every schema version (`energyml-schemas/all`); the per-version features belong to the `energyml` library crate.
 
 ```sh
-cargo install energyml-cli        # the package installs the `energyml` binary
+cargo install energyml-cli --features hdf5   # installs the `energyml` binary; `hdf5` is needed to read arrays
 energyml list model.epc
 energyml check model.epc          # exit status 1 on errors
 energyml arrays --summary model.epc
