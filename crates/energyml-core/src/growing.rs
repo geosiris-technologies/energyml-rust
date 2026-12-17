@@ -109,6 +109,7 @@ const PART_BASES: &[PartBase] = &[
 
 /// How the parts of a growing data object are indexed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum IndexKind {
     /// One measured depth per part: `eml:AbstractMdGrowingPart/Md`, an
     /// `eml:MeasuredDepth` (a `TrajectoryStation` in WITSML 2.1).
@@ -146,6 +147,7 @@ impl IndexKind {
 
 /// One concrete part type a growing data object accepts.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct GrowingPartType {
     /// The part type.
     pub info: &'static TypeInfo,
@@ -158,6 +160,7 @@ pub struct GrowingPartType {
 /// What makes a type a growing data object: where its parts are, what they are
 /// and how they are indexed.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct GrowingFacet {
     /// The growing data object type.
     pub object: &'static TypeInfo,
@@ -203,6 +206,7 @@ impl GrowingFacet {
 
 /// A type that derives from a growing base and could not be resolved.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct UnresolvedGrowing {
     /// The type.
     pub object: &'static TypeInfo,

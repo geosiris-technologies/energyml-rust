@@ -14,6 +14,7 @@ use super::index::{
 use super::{GrowingError, Result};
 
 /// One part, taken out of its object.
+#[non_exhaustive]
 pub struct Part {
     /// Its `uid`.
     pub uid: String,
@@ -24,6 +25,7 @@ pub struct Part {
 }
 
 /// A growing data object taken apart.
+#[non_exhaustive]
 pub struct Split {
     /// The object without its parts: the same object, its part element empty.
     /// Everything else is kept as it was, the object's own `MdInterval`

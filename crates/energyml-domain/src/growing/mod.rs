@@ -71,6 +71,7 @@ pub type Result<T> = std::result::Result<T, GrowingError>;
 
 /// Everything a growing-object operation refuses.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum GrowingError {
     /// The object is of a known type that is not a growing data object.
     #[error("`{qualified_type}` is not a growing data object")]

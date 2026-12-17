@@ -19,6 +19,7 @@ const DECREASING: &str = "decreasing";
 
 /// Where a part sits along its object's index.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum PartIndex {
     /// One measured depth (`eml:AbstractMdGrowingPart/Md`).
     Point {
@@ -71,6 +72,7 @@ impl PartIndex {
 /// The index a growing data object declares for its parts
 /// (`eml:AbstractGrowingObject/Index`, an `eml:GrowingObjectIndex`).
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct HeaderIndex {
     /// `IndexKind`, as written: `measured depth`.
     pub kind: String,
@@ -272,6 +274,10 @@ fn read_part_index(
             let uom = fields::text(holder, "Uom").ok_or_else(|| invalid(format!("no `{element}/Uom`")))?;
             Ok(PartIndex::Interval { min, max, uom, datum })
         }
+        // `IndexKind` is non-exhaustive: a kind added later is refused until it is read here.
+        other => Err(invalid(format!(
+            "the index kind {other:?} is not read by this build"
+        ))),
     }
 }
 
