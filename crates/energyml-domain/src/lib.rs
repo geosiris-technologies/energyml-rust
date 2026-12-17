@@ -98,8 +98,6 @@ pub mod forest;
 pub mod frame_values;
 pub mod geolts;
 pub mod geolts_rank;
-/// Growing data objects (a WITSML 2.1 `Trajectory` and its stations): the index
-/// of a part, split and compose, and the selection by index range.
 pub mod growing;
 /// What an object inherits, by which path - the order of ADR-0009, over the
 /// package index.
