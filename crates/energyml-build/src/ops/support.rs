@@ -467,8 +467,12 @@ pub fn frame_in(
             })
             .find_map(|known| known.vertical_crs.as_ref().map(|r| r.dor()));
         return Ok(Frame {
+            // Recorded under the slot's own name: `input` is the object an
+            // operation worked on, never the system its coordinates are in.
+            // `record_choices` leaves a title already taken as it is, so the
+            // activity holds the frame once.
             parameters: vec![Parameter::Object {
-                title: "input".to_string(),
+                title: "crs".to_string(),
                 reference: crs.clone(),
             }],
             crs,
@@ -588,30 +592,6 @@ pub fn frame_in(
         ],
         place: Some((target, source_epsg)),
     })
-}
-
-/// **The frame of the package recorded under `crs`, its slot's name**, rather
-/// than under `input` - for an operation whose activity records the object it
-/// read as its `input`.
-///
-/// [`frame_in`] records a named frame as an `input`, for every operation that
-/// writes through it. An operation that also records the representation it
-/// read (`isocontours`, `triangulate-grid-by-cells`) would then list the frame
-/// and the surface under one title, and a reader of `input` could not tell the
-/// object worked on from the system its coordinates are in - the defect of a
-/// contour activity whose only `input` was the frame. Under `crs` the frame is
-/// what the template declares it to be, a setting (`record_choices` then
-/// leaves it as it is, the title being taken). Called on the writer's
-/// parameters **before** the operation adds its own `input`; the other
-/// operations keep the frame under `input` until that is decided for all.
-pub(crate) fn frame_input_as_crs(parameters: &mut [Parameter]) {
-    for parameter in parameters {
-        if let Parameter::Object { title, .. } = parameter
-            && title.as_str() == "input"
-        {
-            *title = "crs".to_string();
-        }
-    }
 }
 
 /// Foreign positions, placed into the frame - or refused when the frame is

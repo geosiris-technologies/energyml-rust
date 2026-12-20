@@ -82,7 +82,8 @@ The same declaration generates the command-line help, the web form, the
 [Galaxy tool](galaxy.md) and the canonical `ActivityTemplate` of the operation.
 Every run records an `Activity` against that template, so the form and the record
 are one declaration. Every canonical template declares `input` (the objects the run
-read) and `inputFile` (a file it read, written `<slot>: <path>`), and a whole number
+read, never the coordinate system, which is recorded under `crs`) and `inputFile`
+(a file it read, written `<slot>: <path>`), and a whole number
 a run recorded is an `IntegerQuantityParameter`, as the template says; see
 [Provenance](provenance.md).
 
@@ -107,7 +108,9 @@ Run `energyml create --list` for the list your build has, and
 
 A horizon picked on a seismic survey is a `Grid2dRepresentation`. Two operations
 read its cells directly, by one rule (`energyml_geostat::grid_cells`), so the
-triangulated grid and the contour of the grid agree line for line:
+triangulated grid and the contour of the grid agree on the complete cells (a cell of
+three nodes is one triangle of the triangulated grid, and is skipped by the contour of
+the grid, so along a hole the two contours differ):
 
 - **`triangulate-grid-by-cells`** writes the grid as a `TriangulatedSetRepresentation`.
   The nodes with a value are kept and renumbered compactly; each keeps its `x, y` from
@@ -117,7 +120,11 @@ triangulated grid and the contour of the grid agree line for line:
   refused by name, as a triangulated set requires one orientation. The written surface
   keeps the grid's frame (`crs`), its interpretation (`interpretation`) and its role
   (`surfaceRole`, `map` or `pick`, suggested from the grid, asked when the grid states
-  none). The activity records `nodeCount`, `triangleCount`, `completeCells`,
+  none). For a grid of the package, the frame and the interpretation are the grid's:
+  a `crs` (or a `sourceEpsg`) that is not the grid's `LocalCrs` is refused by name, an
+  `interpretation` that is not the grid's `RepresentedObject` too, and a grid that
+  represents nothing is refused unless an `interpretation` is given; no feature or
+  interpretation is ever created for it. The activity records `nodeCount`, `triangleCount`, `completeCells`,
   `threeNodeCells` and `nodesWithoutValue`. Only the fixed diagonal is offered for now
   (`cellRule` = `fixed-diagonal`). `triangulate` is not the same operation: it decides
   triangles over a cloud, and would cross the holes of a grid.
@@ -127,9 +134,15 @@ triangulated grid and the contour of the grid agree line for line:
 
 The levels of `isocontours` are either a **`count`** of intervals over the range (the
 default, 10: every multiple of the range divided by the count is a level), or a
-**`spacing`**, for round levels a legend can carry: every multiple of the spacing
-inside the range, counted from **`start`** when it is given (zero otherwise). `count`
-and `spacing` are alternatives, and giving both is refused by name.
+**`spacing`**, for round levels a legend can carry: the levels are
+`start + k * spacing` for every whole number `k` (negative ones included) that puts
+the level inside the range of the values. **`start` is the origin the levels are
+counted from**, not the first level drawn: levels below it are drawn too, and it need
+not lie inside the range (zero when it is left out). A spacing must be positive: zero,
+a negative or a non-finite spacing is refused by name. `count` and `spacing` are
+alternatives, and giving both is refused by name. The activity records `spacing`,
+`start`, each `level`, `low` and `high` in the unit of the contoured values (the
+field's, or the unit of the frame's vertical axis: `ms` for a horizon in time).
 
 ```sh
 energyml create triangulate-grid-by-cells --from model.epc#<grid uuid> --into model.epc --out model+cells.epc

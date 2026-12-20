@@ -386,9 +386,25 @@ impl Operation for SeismicHorizon {
         // and nothing of the survey is written. Samples that are no lattice
         // have no survey to compare.
         // That reuse is looked for only with `survey` = `write`.
+        // On a grid of the package the frame is the grid's, and it is decided
+        // **before** the horizon is measured against the grid: samples given
+        // in another system are refused naming both systems, not by a distance
+        // measured between numbers of two frames.
+        let mut grid_frame = None;
         let reuse = match &measured {
-            Ok(lattice) if write => match seismic_writer::existing_survey(&survey_title, &inputs.existing)? {
+            Ok(lattice) if write => match seismic_writer::existing_survey(
+                &survey_title,
+                &inputs.existing,
+                params.position_tolerance,
+            )? {
                 Some(existing) => {
+                    grid_frame = Some(seismic_writer::reused_frame(
+                        &existing.feature.title,
+                        &existing.crs,
+                        &params.frame,
+                        &known,
+                        &mut says,
+                    )?);
                     let placement = seismic_writer::laid_on(
                         &existing,
                         lattice,
@@ -407,7 +423,14 @@ impl Operation for SeismicHorizon {
         // designation was not used.
         let designated = match (&measured, inputs.survey_grid.as_ref()) {
             (Ok(lattice), Some(one)) => {
-                let target = seismic_writer::designated_grid(one)?;
+                let target = seismic_writer::designated_grid(one, params.position_tolerance)?;
+                grid_frame = Some(seismic_writer::reused_frame(
+                    &target.grid.title,
+                    &target.crs,
+                    &params.frame,
+                    &known,
+                    &mut says,
+                )?);
                 let placement = seismic_writer::laid_on_grid(
                     &target,
                     lattice,
@@ -425,24 +448,14 @@ impl Operation for SeismicHorizon {
             }
             _ => None,
         };
-        let frame = match (&designated, &reuse) {
-            (Some((target, _)), _) => {
-                let frame =
-                    seismic_writer::reused_frame(&target.grid.title, &target.crs, &params.frame, &mut says)?;
+        // The grid's frame (a designated grid's, else a survey's of the
+        // package), or one of the run's own.
+        let frame = match grid_frame {
+            Some(frame) => {
                 check_named_axis(&known, &frame.crs, domain, &unit, &mut says)?;
                 frame
             }
-            (None, Some((existing, _))) => {
-                let frame = seismic_writer::reused_frame(
-                    &existing.feature.title,
-                    &existing.crs,
-                    &params.frame,
-                    &mut says,
-                )?;
-                check_named_axis(&known, &frame.crs, domain, &unit, &mut says)?;
-                frame
-            }
-            (None, None) => frame_for(&params.frame, domain, &unit, &known, cx, &mut rank, &mut says)?,
+            None => frame_for(&params.frame, domain, &unit, &known, cx, &mut rank, &mut says)?,
         };
 
         let mut objects: Vec<NewObject> = Vec::new();

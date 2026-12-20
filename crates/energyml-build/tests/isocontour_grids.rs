@@ -356,3 +356,192 @@ fn the_contoured_label_follows_the_frame_s_direction() {
     );
     assert_eq!(text(&elevation, "contoured"), Some("the elevation"));
 }
+
+// -- read from a package: a horizon in time -----------------------------------
+
+/// **A horizon in time, read from a package, is contoured as a time, in its
+/// time unit.** The frame is an eml 2.3 `LocalEngineeringCompoundCrs` whose
+/// `VerticalAxis` counts down in `ms` with `IsTime` set, over a `VerticalCrs`
+/// in `m`: the axis says how the stored z counts (common TRG 2.3 §12.34 p. 338),
+/// the `VerticalCrs` only how its datum counts (§12.35 p. 339). The grid is
+/// written in a package and read by the boundary (`read::pieces_of_object`),
+/// as a run on a real package reads it - nothing of `Known` is typed here.
+///
+/// The frame is written by `crs` (`axis` = `time`, which writes the datum in
+/// metres); the grid by hand: 3 x 3 nodes 10 apart, its z a
+/// `FloatingPointLatticeArray` (`2000 + 10 i`, `i` the fast axis), so no array
+/// is read from a file. With `spacing` 10 from `start` 2005 over the range
+/// `[2000, 2020]`, the levels are `2005 + 10 k` inside it: 2005 and 2015.
+///
+/// Break it: fill `Known::vertical_uom` from `Crs::vertical_uom` again in
+/// `read.rs` (the datum's `m`: `contoured` then says `the depth` and every
+/// unit reads `m`).
+#[test]
+fn a_time_horizon_read_from_a_package_is_contoured_as_a_time_in_its_unit() {
+    let schemas = Arc::new(energyml_schemas::all());
+    let mut store = energyml_build::epc::open(None, "time.epc", schemas.clone()).expect("an empty package");
+    let frame = Registry::new()
+        .plan(
+            "crs",
+            &Pieces::empty(),
+            &Choices::new()
+                .set("epsg", 23031)
+                .set("axis", "time")
+                .set("timeUom", "ms"),
+            &Identity::derived(),
+            &when(),
+        )
+        .expect("a time frame");
+    let made = energyml_build::apply::apply(&frame, &mut store, &when());
+    assert!(made.invalid.is_empty(), "{:#?}", made.invalid);
+    assert!(made.refused.is_empty(), "{:?}", made.refused);
+    let compound = frame.of_role("crs").next().expect("the compound").clone();
+    // The datum is in metres and the axis in milliseconds: the case itself.
+    let axis = &compound.json["VerticalAxis"];
+    assert_eq!(
+        (&axis["Uom"], &axis["IsTime"], &axis["Direction"]),
+        (
+            &serde_json::json!("ms"),
+            &serde_json::json!(true),
+            &serde_json::json!("down")
+        )
+    );
+    // Read back by the CRS reader (not the operation): a time system whose
+    // datum is counted in metres - the two units the defect confused.
+    let stored = store
+        .get_object(&compound.uuid)
+        .expect("the compound is in the package");
+    let read_frame = energyml_domain::crs::read_with(stored.as_reflect(), &store).expect("the frame reads");
+    assert!(read_frame.is_time());
+    assert_eq!(read_frame.vertical_uom.as_deref(), Some("m"), "the datum's unit");
+    assert_eq!(read_frame.vertical_axis_uom(), Some("ms"), "the axis's unit");
+
+    let point = |x: f64, y: f64| serde_json::json!({"$type": "resqml22.Point3d", "Coordinate1": x, "Coordinate2": y, "Coordinate3": 0.0});
+    let spacing = |value: f64| serde_json::json!({"$type": "eml23.FloatingPointConstantArray", "Value": value, "Count": 2});
+    let grid = serde_json::json!({
+        "$type": "resqml22.Grid2dRepresentation",
+        "uuid": GRID,
+        "schemaVersion": "2.2",
+        "Citation": {
+            "$type": "eml23.Citation",
+            "Title": "Horizon T1",
+            "Originator": "test",
+            "Creation": "2026-12-20T00:00:00Z",
+            "Format": "test",
+        },
+        "SurfaceRole": "pick",
+        "FastestAxisCount": 3,
+        "SlowestAxisCount": 3,
+        "Geometry": {
+            "$type": "resqml22.PointGeometry",
+            "LocalCrs": {
+                "$type": "eml23.DataObjectReference",
+                "Uuid": compound.uuid,
+                "QualifiedType": compound.qualified_type,
+                "Title": compound.title,
+            },
+            "Points": {
+                "$type": "resqml22.Point3dZValueArray",
+                "SupportingGeometry": {
+                    "$type": "resqml22.Point3dLatticeArray",
+                    "Origin": point(0.0, 0.0),
+                    "Dimension": [
+                        {"$type": "resqml22.Point3dLatticeDimension", "Direction": point(0.0, 1.0), "Spacing": spacing(10.0)},
+                        {"$type": "resqml22.Point3dLatticeDimension", "Direction": point(1.0, 0.0), "Spacing": spacing(10.0)},
+                    ],
+                },
+                "ZValues": {
+                    "$type": "eml23.FloatingPointLatticeArray",
+                    "StartValue": 2000.0,
+                    "Offset": [
+                        {"$type": "eml23.FloatingPointConstantArray", "Value": 0.0, "Count": 2},
+                        {"$type": "eml23.FloatingPointConstantArray", "Value": 10.0, "Count": 2},
+                    ],
+                },
+            },
+        },
+    });
+    let read = energyml_core::json::read_value(&grid, &schemas).expect("the grid reads");
+    store.put(read.root).expect("the grid is a part");
+
+    let read = energyml_build::read::in_slot(
+        "shape",
+        energyml_build::read::pieces_of_object(&store, GRID).expect("the grid reads back"),
+    );
+    let mut bag = Pieces::empty();
+    for (name, source) in read {
+        bag = bag.with(name, source);
+    }
+    let known = bag
+        .objects()
+        .map(|(_, known)| known)
+        .next()
+        .expect("what is known of the grid");
+    assert_eq!(
+        known.vertical_uom.as_deref(),
+        Some("ms"),
+        "the axis's unit, not the datum's"
+    );
+    assert_eq!(known.vertical_up, Some(false));
+
+    let written = plan(&bag, Choices::new().set("spacing", 10.0).set("start", 2005.0));
+    assert_eq!(text(&written, "contoured"), Some("the time"));
+    assert_eq!(doubles(&written, "spacing"), vec![(10.0, Some("ms"))]);
+    assert_eq!(doubles(&written, "start"), vec![(2005.0, Some("ms"))]);
+    let levels = doubles(&written, "level");
+    assert_eq!(levels.len(), 2, "{levels:?}");
+    for ((got, uom), want) in levels.iter().zip([2005.0, 2015.0]) {
+        assert!((got - want).abs() < 1e-9, "{levels:?}");
+        assert_eq!(*uom, Some("ms"));
+    }
+    assert_eq!(doubles(&written, "low"), vec![(levels[0].0, Some("ms"))]);
+    assert_eq!(doubles(&written, "high"), vec![(levels[1].0, Some("ms"))]);
+}
+
+/// **A time frame read as an object of a package says its axis unit.** The
+/// frame is an eml 2.3 compound whose `VerticalAxis` counts in `ms` with
+/// `IsTime` set, over a `VerticalCrs` in `m`: the axis says how a stored z
+/// counts (common TRG 2.3 §12.34 p. 338), the `VerticalCrs` only how its datum
+/// counts (§12.35 p. 339). So the `Known` the boundary gives for the frame
+/// itself (`read::known_of_object`, the CRS branch) names `ms`, and its
+/// placement keeps `m` for the datum and `ms` for the axis. Written by `crs`
+/// and read back, no file read.
+///
+/// Breaks if: `read.rs` fills `Known::vertical_uom` from `Crs::vertical_uom`
+/// (the datum's `m`) instead of `Crs::vertical_axis_uom()` in the CRS branch of
+/// `known_of_object_but_whole`.
+#[test]
+fn a_time_frame_read_as_an_object_says_the_unit_of_its_axis() {
+    let schemas = Arc::new(energyml_schemas::all());
+    let mut store = energyml_build::epc::open(None, "time-frame.epc", schemas).expect("an empty package");
+    let frame = Registry::new()
+        .plan(
+            "crs",
+            &Pieces::empty(),
+            &Choices::new()
+                .set("epsg", 23031)
+                .set("axis", "time")
+                .set("timeUom", "ms"),
+            &Identity::derived(),
+            &when(),
+        )
+        .expect("a time frame");
+    let made = energyml_build::apply::apply(&frame, &mut store, &when());
+    assert!(made.invalid.is_empty(), "{:#?}", made.invalid);
+    assert!(made.refused.is_empty(), "{:?}", made.refused);
+    let compound = frame.of_role("crs").next().expect("the compound").clone();
+
+    let known = energyml_build::read::known_of_object(&store, &compound.uuid).expect("the frame reads");
+    let placement = known
+        .placement
+        .as_ref()
+        .expect("the boundary reads the placement");
+    assert!(placement.is_time(), "{placement:?}");
+    // The datum counts in metres: the unit the defect put in the axis's place.
+    assert_eq!(placement.vertical_uom.as_deref(), Some("m"), "the datum's unit");
+    assert_eq!(
+        known.vertical_uom.as_deref(),
+        Some("ms"),
+        "the axis's unit, not the datum's"
+    );
+}

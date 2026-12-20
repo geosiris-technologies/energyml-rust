@@ -59,6 +59,23 @@ fn grid(z: [f64; 9]) -> Geometry {
 /// The grid as an object of the package, with its frame, its interpretation
 /// and the `SurfaceRole` it states (`None`: it states none).
 fn of_the_package(geometry: Geometry, role: Option<&str>) -> Pieces {
+    of_the_package_representing(
+        geometry,
+        role,
+        Some(Ref::new(
+            HORIZON,
+            "resqml22.HorizonInterpretation",
+            "Horizon T1 interpretation",
+        )),
+    )
+}
+
+/// The same grid, representing `interpretation` (`None`: nothing).
+fn of_the_package_representing(
+    geometry: Geometry,
+    role: Option<&str>,
+    interpretation: Option<Ref>,
+) -> Pieces {
     let json = role.map(|role| json!({ "SurfaceRole": role }));
     Pieces::empty()
         .with(
@@ -73,11 +90,7 @@ fn of_the_package(geometry: Geometry, role: Option<&str>) -> Pieces {
             Source::Object(Known {
                 reference: Some(Ref::new(GRID, "resqml22.Grid2dRepresentation", "Horizon T1")),
                 crs: Some(Ref::new(FRAME, "eml23.LocalEngineeringCompoundCrs", "The frame")),
-                interpretation: Some(Ref::new(
-                    HORIZON,
-                    "resqml22.HorizonInterpretation",
-                    "Horizon T1 interpretation",
-                )),
+                interpretation,
                 vertical_uom: Some("ms".into()),
                 vertical_up: Some(false),
                 json,
@@ -319,4 +332,100 @@ fn a_grid_with_nothing_to_cut_is_refused() {
         )
         .expect_err("refused");
     assert!(why.message().contains("no triangle to make"), "{why}");
+}
+
+// -- the grid's own frame and interpretation ----------------------------------
+
+const OTHER_FRAME: &str = "aaaaaaaa-0000-4000-8000-0000000000f2";
+const OTHER_HORIZON: &str = "dddddddd-0000-4000-8000-0000000000f4";
+
+fn refused(bag: &Pieces, choices: Choices) -> String {
+    Registry::new()
+        .plan(
+            "triangulate-grid-by-cells",
+            bag,
+            &choices,
+            &Identity::derived(),
+            &when(),
+        )
+        .expect_err("refused")
+        .message()
+}
+
+/// **Another frame than the grid's is refused, naming both.** The grid's local
+/// numbers are written as they are (module doc, *What it keeps of the grid*): under
+/// another `LocalCrs` they would stand elsewhere without anything failing.
+///
+/// Break it: drop the `crs` comparison in `the_grid_s_own` (the surface is then
+/// written under the other frame, and the plan succeeds).
+#[test]
+fn a_frame_other_than_the_grid_s_is_refused_naming_both() {
+    let z = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+    let bag = of_the_package(grid(z), Some("map"));
+    let other = json!({
+        "$type": "eml23.DataObjectReference",
+        "Uuid": OTHER_FRAME,
+        "QualifiedType": "eml23.LocalEngineeringCompoundCrs",
+        "Title": "Another frame",
+    });
+    let why = refused(&bag, Choices::new().set("crs", other));
+    assert!(
+        why.contains("`crs`") && why.contains(OTHER_FRAME) && why.contains(FRAME),
+        "{why}"
+    );
+}
+
+/// **Another interpretation than the grid's is refused, naming both**, and the
+/// grid's is written when none is given: a surface cut from the cells of a grid
+/// represents what the grid represents.
+///
+/// Break it: drop the `interpretation` comparison in `the_grid_s_own` (the
+/// surface then represents the other horizon).
+#[test]
+fn an_interpretation_other_than_the_grid_s_is_refused_naming_both() {
+    let z = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+    let bag = of_the_package(grid(z), Some("map"));
+    let other = json!({
+        "$type": "eml23.DataObjectReference",
+        "Uuid": OTHER_HORIZON,
+        "QualifiedType": "resqml22.HorizonInterpretation",
+        "Title": "Another horizon",
+    });
+    let why = refused(&bag, Choices::new().set("interpretation", other));
+    assert!(
+        why.contains("`interpretation`") && why.contains(OTHER_HORIZON) && why.contains(HORIZON),
+        "{why}"
+    );
+}
+
+/// **A grid that represents nothing is refused unless an interpretation is
+/// named**, and nothing is ever created for it: with one named, the surface
+/// represents it, and the plan holds no feature and no interpretation.
+///
+/// Break it: drop the refusal of `(None, None)` in `the_grid_s_own` (the first
+/// plan then succeeds, the surface representing nothing), or ignore the
+/// interpretation given.
+#[test]
+fn a_grid_that_represents_nothing_needs_an_interpretation_named() {
+    let z = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0];
+    let bag = of_the_package_representing(grid(z), Some("map"), None);
+    let why = refused(&bag, Choices::new());
+    assert!(why.contains("interpretation"), "{why}");
+
+    let named = json!({
+        "$type": "eml23.DataObjectReference",
+        "Uuid": OTHER_HORIZON,
+        "QualifiedType": "resqml22.HorizonInterpretation",
+        "Title": "Another horizon",
+    });
+    let written = plan(&bag, Choices::new().set("interpretation", named));
+    assert_eq!(
+        representation(&written)["RepresentedObject"]["Uuid"],
+        OTHER_HORIZON
+    );
+    assert!(
+        written.objects.iter().all(|one| one.role == "representation"),
+        "nothing but the surface is written: {:?}",
+        written.objects.iter().map(|one| &one.role).collect::<Vec<_>>()
+    );
 }

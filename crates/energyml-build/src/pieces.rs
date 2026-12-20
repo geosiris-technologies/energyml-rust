@@ -157,6 +157,14 @@ pub struct Known {
     /// What it represents.
     pub interpretation: Option<Ref>,
     /// The unit of its vertical axis - `m`, `ft`, `ms`.
+    ///
+    /// **The axis's**, the unit the stored z is counted in: on a time system
+    /// the time unit (`energyml_domain::crs::Crs::vertical_axis_uom`), never
+    /// the length of the datum the time is counted from, which
+    /// `Crs::vertical_uom` keeps (a 2.0.1 `VerticalUom` beside its `TimeUom`, an
+    /// eml 2.3 `VerticalCrs` under a `VerticalAxis` in time). The reader of a
+    /// package fills it so (`read::pieces_of_object`, `read::known_of_object`);
+    /// the datum's unit, when it is wanted, is asked of `placement`.
     pub vertical_uom: Option<String>,
     /// The vertical CRS its frame is made of - what a datum must reference so
     /// that a reader knows which way is down.

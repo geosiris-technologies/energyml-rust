@@ -507,7 +507,7 @@ impl Operation for SeismicHorizons {
             .iter()
             .map(|(title, _)| {
                 if write {
-                    seismic_writer::existing_survey(title, &inputs.existing)
+                    seismic_writer::existing_survey(title, &inputs.existing, params.position_tolerance)
                 } else {
                     Ok(None)
                 }
@@ -516,7 +516,7 @@ impl Operation for SeismicHorizons {
         let designated: Option<Designated> = inputs
             .survey_grid
             .as_ref()
-            .map(seismic_writer::designated_grid)
+            .map(|one| seismic_writer::designated_grid(one, params.position_tolerance))
             .transpose()?;
 
         // 3. The frame, once, when a horizon is to be written in a frame of its own
@@ -546,13 +546,19 @@ impl Operation for SeismicHorizons {
             value: domain_word(domain).to_string(),
         });
 
-        // The frame of a designated grid is the grid's, taken once; the grid
-        // is an input of the activity.
+        // The frame of a designated grid is the grid's, taken once and
+        // recorded as `crs`; the grid is an input of the activity.
         let designated_frame = match &designated {
             Some(target) => {
-                let frame =
-                    seismic_writer::reused_frame(&target.grid.title, &target.crs, &params.frame, &mut says)?;
+                let frame = seismic_writer::reused_frame(
+                    &target.grid.title,
+                    &target.crs,
+                    &params.frame,
+                    &known,
+                    &mut says,
+                )?;
                 check_named_axis(&known, &frame.crs, domain, &unit, &mut says)?;
+                parameters.extend(frame.parameters.iter().cloned());
                 parameters.push(Parameter::Object {
                     title: "input".to_string(),
                     reference: target.grid.dor(),
@@ -570,8 +576,13 @@ impl Operation for SeismicHorizons {
         };
 
         // 4. One survey at a time: decided, written or reused, then its horizons.
+        // `reusedSurveyCount` counts the surveys of the package found by title;
+        // a designated grid is recorded as the `input`, not counted there.
         let (mut written_surveys, mut reused_surveys, mut node_total, mut hole_total) =
-            (0usize, usize::from(designated.is_some()), 0usize, 0usize);
+            (0usize, 0usize, 0usize, 0usize);
+        // A survey of the package may be the frame of several groups: its
+        // `crs` is recorded once.
+        let mut crs_recorded = designated_frame.is_some() || parameters.iter().any(|p| p.title() == "crs");
         let mut residual = 0.0_f64;
         for ((title, members), existing) in surveys.iter().zip(&reused) {
             let laid = if let (Some(target), Some(frame)) = (&designated, &designated_frame) {
@@ -600,9 +611,14 @@ impl Operation for SeismicHorizons {
                             &existing.feature.title,
                             &existing.crs,
                             &params.frame,
+                            &known,
                             &mut says,
                         )?;
                         check_named_axis(&known, &reused_frame.crs, domain, &unit, &mut says)?;
+                        if !crs_recorded {
+                            parameters.extend(reused_frame.parameters.iter().cloned());
+                            crs_recorded = true;
+                        }
                         let placements = members
                             .iter()
                             .map(|&at| {
@@ -690,7 +706,6 @@ impl Operation for SeismicHorizons {
                             })
                         })
                         .collect::<Result<Vec<_>, _>>()?;
-                        node_total += lattice.inline.count * lattice.crossline.count;
                         objects.extend(survey.objects);
                         for note in survey.says {
                             says.push(Note {
@@ -756,6 +771,7 @@ impl Operation for SeismicHorizons {
                         detail: format!("`{}`: {}", horizon.name, note.detail),
                     });
                 }
+                node_total += horizon.lattice.inline.count * horizon.lattice.crossline.count;
                 hole_total += horizon.lattice.holes;
                 residual = residual.max(horizon.lattice.max_residual);
             }
@@ -830,9 +846,9 @@ impl Operation for SeismicHorizons {
             ),
             count(
                 "reusedSurveyCount",
-                "surveys of the package the horizons were laid on",
+                "surveys of the package, found by title (`survey` = `write`), the horizons were laid on - a designated `surveyGrid` is the `input`, not counted here",
             ),
-            count("nodeCount", "nodes of the surveys written"),
+            count("nodeCount", "nodes of the horizons written, holes included"),
             count("holes", "nodes of the horizons no sample reached, written as NaN"),
             count(
                 "maxResidual",

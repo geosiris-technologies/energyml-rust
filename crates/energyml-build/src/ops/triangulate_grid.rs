@@ -35,9 +35,12 @@
 //!
 //! - **the same `LocalCrs`** - the grid's frame is suggested as `crs`, and a
 //!   frame of the package moves no number, so the vertical domain (time or
-//!   depth) is the grid's;
+//!   depth) is the grid's. For a grid of the package it is imposed: another
+//!   `crs`, or a `sourceEpsg`, is refused by name;
 //! - **the same `RepresentedObject`** - the grid's interpretation is suggested
-//!   as `interpretation`;
+//!   as `interpretation`, and imposed for a grid of the package: another one
+//!   is refused by name, no feature or interpretation is created, and a grid
+//!   that represents nothing needs one named;
 //! - **the same `SurfaceRole`** - suggested from the grid's own, and asked
 //!   when the grid states none (an artefact): RESQML requires one on every
 //!   surface representation (`Structural.xsd`, `AbstractSurfaceRepresentation`,
@@ -46,8 +49,8 @@
 //! # What it does not do itself
 //!
 //! The cutting is `energyml_analysis::grid_cells`, the cells are read by
-//! [`super::support::Faces::of`] (the one reading of a grid's cells), and the
-//! writing is [`super::triangles::write`]: this operation is the seam between
+//! `support::Faces::of` (the one reading of a grid's cells), and the
+//! writing is `triangles::write`: this operation is the seam between
 //! the three, and nothing else.
 //!
 //! # A measured case
@@ -155,6 +158,105 @@ fn stated_role(bag: &Pieces) -> Option<(String, Ref)> {
     }
 }
 
+/// The uuid a `crs` or an `interpretation` answer names: a
+/// `DataObjectReference`, or a bare uuid an input resolved.
+fn named_uuid(value: &serde_json::Value) -> Option<&str> {
+    match value {
+        serde_json::Value::Object(_) => value["Uuid"].as_str(),
+        serde_json::Value::String(uuid) => Some(uuid.as_str()),
+        _ => None,
+    }
+}
+
+/// **The grid's frame and the grid's interpretation, imposed** on the writing
+/// of a surface cut from a grid of the package.
+///
+/// The surface stands for the grid (module doc, *What it keeps of the grid*),
+/// and a suggestion is not enough to keep it so: a form may change it, and a
+/// run with no suggestion (a recipe, a command line) would get none. So:
+///
+/// - **the same `LocalCrs`**: the grid's local numbers are written as they
+///   are, so under any other frame they would stand somewhere else without
+///   anything failing. A `crs` that names another system is refused naming
+///   both, a `sourceEpsg` (a frame created here) is refused too, and when
+///   neither is given the grid's frame is taken - the only answer allowed;
+/// - **the same `RepresentedObject`**: never a new interpretation. An
+///   `interpretation` other than the grid's is refused naming both, a
+///   `featureType` (which creates a feature and its interpretation) is refused,
+///   and when none is given the grid's is taken. A grid that represents
+///   nothing is refused unless an `interpretation` is given: inventing one is
+///   what this rule forbids.
+fn the_grid_s_own(title: &str, known: &crate::pieces::Known, written: &mut Written) -> Result<(), Refusal> {
+    if let Some(frame) = known.crs.as_ref() {
+        if written.frame.source_epsg.is_some() {
+            return Err(Refusal::on(
+                "sourceEpsg",
+                format!(
+                    "`sourceEpsg` creates a frame, and the grid `{title}` is in `{}` ({}): a surface cut from its cells keeps its local numbers, so it is written in the grid's frame - leave `sourceEpsg` out",
+                    frame.title, frame.uuid
+                ),
+            ));
+        }
+        match written.frame.crs.as_ref().map(|crs| &crs.0) {
+            Some(given) => {
+                let named = named_uuid(given).unwrap_or_default();
+                if !named.eq_ignore_ascii_case(&frame.uuid) {
+                    let shown = given["Title"].as_str().map(|t| format!("`{t}` ({named})"));
+                    return Err(Refusal::on(
+                        "crs",
+                        format!(
+                            "`crs` is {}, and the grid `{title}` is in `{}` ({}): a surface cut from its cells keeps its local numbers, so it is written in the grid's frame - name that one, or leave `crs` out",
+                            shown.unwrap_or_else(|| named.to_string()),
+                            frame.title,
+                            frame.uuid
+                        ),
+                    ));
+                }
+            }
+            None => written.frame.crs = Some(crate::declare::CrsRef(frame.dor())),
+        }
+    }
+    if written.new_feature.feature_type.is_some() {
+        return Err(Refusal::on(
+            "featureType",
+            format!(
+                "`featureType` creates a feature and an interpretation, and a surface cut from the cells of `{title}` represents what the grid represents - leave `featureType` out"
+            ),
+        ));
+    }
+    let given = written.represented.interpretation.as_ref().map(|one| &one.0);
+    match (known.interpretation.as_ref(), given) {
+        (Some(own), Some(given)) => {
+            let named = named_uuid(given).unwrap_or_default();
+            if !named.eq_ignore_ascii_case(&own.uuid) {
+                let shown = given["Title"].as_str().map(|t| format!("`{t}` ({named})"));
+                return Err(Refusal::on(
+                    "interpretation",
+                    format!(
+                        "`interpretation` is {}, and the grid `{title}` represents `{}` ({}): a surface cut from its cells represents what the grid represents - name that one, or leave `interpretation` out",
+                        shown.unwrap_or_else(|| named.to_string()),
+                        own.title,
+                        own.uuid
+                    ),
+                ));
+            }
+        }
+        (Some(own), None) => {
+            written.represented.interpretation = Some(crate::declare::InterpretationRef(own.dor()));
+        }
+        (None, Some(_)) => {}
+        (None, None) => {
+            return Err(Refusal::on(
+                "interpretation",
+                format!(
+                    "the grid `{title}` represents no interpretation the package holds, and none is given: a surface cut from its cells represents what the grid represents, and no interpretation is created for it - name one in `interpretation`"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Operation for TriangulateGridByCells {
     type Params = TriangulateGridParams;
     type Inputs = TriangulateGridInputs;
@@ -214,11 +316,17 @@ impl Operation for TriangulateGridByCells {
         params: TriangulateGridParams,
         cx: &Context<'_>,
     ) -> Result<Plan, Refusal> {
+        let grid = &inputs.grid;
+        let mut params = params;
+        // A grid of the package: the surface is written in its frame and
+        // represents what it represents, imposed rather than only suggested.
+        if let Some(known) = grid.known.as_ref().filter(|known| known.reference.is_some()) {
+            the_grid_s_own(&grid.title(), known, &mut params.written)?;
+        }
         // Placed here, as `triangles` places what it is given: a grid of the
         // package under its own frame moves no number, and one asked to move
         // from a code it is not in is refused by `geometry_placed`.
         let frame = support::frame_in(&cx.known(), &params.written.frame, cx.identity, cx.when, &mut 0)?;
-        let grid = &inputs.grid;
         let placed = support::geometry_placed(&grid.name, &grid.geometry, grid.known.as_ref(), &frame)?;
         let faces = Faces::of(&placed);
         let ByCells {
@@ -265,8 +373,7 @@ impl Operation for TriangulateGridByCells {
                 *named = "nodeCount".to_string();
             }
         }
-        // The grid is what was read: its `input`, and the frame under `crs`.
-        support::frame_input_as_crs(&mut plan.activity.parameters);
+        // The grid is what was read: its `input` (the frame is the `crs`).
         if let Some(reference) = grid.known.as_ref().and_then(|known| known.reference.as_ref()) {
             plan.activity.parameters.push(Parameter::Object {
                 title: "input".to_string(),

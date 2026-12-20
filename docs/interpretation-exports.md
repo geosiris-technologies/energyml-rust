@@ -395,19 +395,42 @@ graph TD
   (its points a `Point3dLatticeArray`, alone or under a `Point3dZValueArray`),
   by its identity. The horizon names it with a
   `Point3dFromRepresentationLatticeArray`, takes its frame, creates nothing, and
-  the grid is recorded as an `input` of the Activity (`survey-designated`). The
-  grid carries no inline and crossline numbers, so the horizon is matched to it
-  by **position**: its first node must fall on a node of the grid and its two
-  steps must run along the grid's two axes, a whole number of steps at a time,
-  to `positionTolerance`. Refused by name (`surveyGrid`): an object that is not
-  in the package or was not read, that is not a `Grid2dRepresentation`, whose
-  points are not a point lattice, whose lattice does not put the horizon's nodes
-  where the horizon has them, or that is too small for the horizon. Not
-  combined with `survey = write`. Samples that are no lattice are written as a
-  point set, laid on no grid, and the plan says so (`survey-grid-unused`).
-  TODO(verify): how the command line names an object of the package for this
-  slot (its full uri is the identity; a bare uuid is admitted only by the
-  front end, which changes it at once).
+  the grid is recorded as an `input` of the Activity (`survey-designated`), its
+  frame as `crs`. The grid carries no inline and crossline numbers, so the
+  horizon is matched to it by **position**: its first node must fall on a node
+  of the grid and its two steps must run along the grid's two axes, a whole
+  number of steps at a time, and **every** node of the horizon must lie on the
+  grid's node it is laid on, to `positionTolerance`. The grid's nodes are read
+  by the same reader as any consumer of the horizon will use, for a designated
+  grid and for a survey of the package alike; a `Point3dZValueArray` lends only
+  its supporting lattice's x and y (RESQML TRG 2.2 §3.20 p. 44: its z is
+  ignored). Refused by name (`surveyGrid`): an object that is not in the
+  package or was not read, that is not a `Grid2dRepresentation`, a RESQML 2.0.1
+  grid (translate the package first), whose points are not a point lattice or
+  not one regular lattice, whose lattice does not put the horizon's nodes where
+  the horizon has them, or that is too small for the horizon. A `crs` other
+  than the grid's frame is refused on `crs`, and a `sourceEpsg` other than the
+  EPSG code of the grid frame's projected system on `sourceEpsg`, each naming
+  both systems. Not combined with `survey = write`. Samples that are no lattice
+  are written as a point set, laid on no grid, and the plan says so
+  (`survey-grid-unused`). On the command line the grid is an object of the
+  package given to the slot by name:
+
+  ```sh
+  energyml create seismic-horizon --from file=horizon-a.dat \
+      --from surveyGrid=model.epc#<grid uuid> --set zUom=ms \
+      --into model.epc --out model+horizon.epc
+  ```
+
+  **On part of a grid**, the selection (`NodeIndicesOnSupportingRepresentation`,
+  an `IntegerLatticeArray`) counts in the grid's own extents: `StartValue` is
+  the grid's node of the horizon's first node, `jStart * ni + iStart` with `ni`
+  the grid's fastest count, and each `Offset` is the step along one axis of the
+  grid. Common TRG 2.3 §6.42 p. 128 linearises the array as
+  `startValue + n_i * offset(n) + (n-1)_i * count(n) * offset(n-1) + ...`, the
+  counts being those of the index space the start is linearised in, the
+  grid's; the reader reads it so (`energyml_geometry::derived`), and a horizon
+  laid on part of a grid at a step of 2 reads back node by node.
 - **`survey = write`: the survey written, as the operation did by default.**
   The values of `survey` are `none` (the default) and `write`. With `write`,
   `seismic-horizon` writes a `SeismicLatticeFeature` (with the inline and
@@ -537,7 +560,7 @@ about.
 | `survey-designated` | seismic | the horizon is laid on the grid the caller designated (`surveyGrid`); nothing of a survey is written |
 | `survey-grid-unused` | `seismic-horizon` | `surveyGrid` was given but the samples are no lattice: no grid is laid on |
 | `survey-reused` | seismic | a survey of the package was reused; no survey object is written |
-| `frame-from-survey` | seismic | the horizon takes the frame of the reused survey |
+| `frame-from-survey` | seismic | the horizon takes the frame of the reused survey or of the designated grid; a `sourceEpsg` given agrees with it, or could not be compared, and creates nothing |
 | `holes` | seismic | nodes with no height are written as NaN |
 | `not-a-lattice` | `seismic-horizon` | the samples are no lattice and are written as a point set |
 | `lattice-not-orthogonal` | seismic | the axes are not orthogonal, so `AllDimensionsAreOrthogonal` is not written |

@@ -1268,3 +1268,196 @@ fn a_designated_grid_is_not_used_by_samples_that_are_no_lattice() {
     assert!(says(&plan).contains(&"survey-grid-unused"), "{:?}", says(&plan));
     assert!(input_uuids(&plan).is_empty());
 }
+
+// -- 12 -----------------------------------------------------------------------
+// On part of a designated grid, at a step of 2, read back through the reader.
+
+/// **A horizon laid on part of a grid of the package, every other node, reads
+/// back node by node** - the selection followed through the grid by the
+/// reader of the workspace, the grid read by the reader of a package.
+///
+/// The grid is fabricated here, in the package: 9 x 12 nodes from
+/// `ORIGIN - 1 * INLINE_STEP / 2 - 3 * CROSSLINE_STEP / 2`, steps half the
+/// horizon's (6.25 m along the same two directions). The horizon's node
+/// `(j, i)` is then the grid's node `(1 + 2 j, 3 + 2 i)`, so the selection is
+/// `StartValue` = `1 * 12 + 3` = 15 (*"iStart + jStart\*ni"*, `ni` the grid's
+/// fastest count) and an `Offset` of 2 per axis over `NJ - 1` and `NI - 1`
+/// intervals (common TRG 2.3 §6.42 p. 128: the offsets are per dimension,
+/// linearised by the counts of the support). Each node read back is the
+/// export's own (`node`), the hole a NaN.
+///
+/// The grid's `Known` is what `read::pieces_of_object` makes of the stored
+/// object, as a run on a real package gets it.
+///
+/// Break it: read the selection with the selection's own counts instead of
+/// the grid's in `energyml_geometry::derived::indices_on` (every row after the
+/// first moves), write `StartValue` in the horizon's extents, or write the
+/// steps of 1 (the horizon would be matched at half its size and refused).
+#[test]
+fn a_horizon_on_part_of_a_grid_every_other_node_reads_back_node_by_node() {
+    let half = |step: [f64; 2]| [step[0] / 2.0, step[1] / 2.0];
+    let (inline_half, crossline_half) = (half(INLINE_STEP), half(CROSSLINE_STEP));
+    let origin = [
+        ORIGIN[0] - inline_half[0] - 3.0 * crossline_half[0],
+        ORIGIN[1] - inline_half[1] - 3.0 * crossline_half[1],
+    ];
+    let (grid_nj, grid_ni) = (9usize, 12usize);
+    let mut grid = survey_grid_json(origin, grid_nj, grid_ni);
+    // 6.25 m bins: the same directions, half the spacing.
+    for dimension in grid["Geometry"]["Points"]["Dimension"].as_array_mut().unwrap() {
+        dimension["Spacing"]["Value"] = json!(6.25);
+    }
+    grid["schemaVersion"] = json!("2.2");
+    grid["Citation"] = json!({
+        "$type": "eml23.Citation",
+        "Title": "ST0202 grid",
+        "Originator": "tests/seismic_horizon.rs",
+        "Creation": "2026-12-20T00:00:00Z",
+        "Format": "tests/seismic_horizon.rs",
+    });
+    let schemas = Arc::new(energyml_schemas::all());
+    let mut store = energyml_build::epc::open(None, "survey.epc", schemas.clone()).expect("an empty package");
+    // The grid's frame is in the package too, as the reader of a package
+    // expects: a time compound over EPSG:23031, written by `crs`.
+    let frame = Registry::new()
+        .plan(
+            "crs",
+            &Pieces::empty(),
+            &Choices::new()
+                .set("epsg", 23031)
+                .set("axis", "time")
+                .set("timeUom", "ms"),
+            &Identity::derived(),
+            &when(),
+        )
+        .expect("a time frame");
+    let made = energyml_build::apply::apply(&frame, &mut store, &when());
+    assert!(made.invalid.is_empty() && made.refused.is_empty(), "{made:?}");
+    let compound = frame.of_role("crs").next().expect("the compound");
+    grid["Geometry"]["LocalCrs"] = json!({
+        "$type": "eml23.DataObjectReference",
+        "Uuid": compound.uuid,
+        "QualifiedType": compound.qualified_type,
+        "Title": compound.title,
+    });
+    let decoded = energyml_core::json::read_value(&grid, &schemas).expect("the grid decodes");
+    store.put(decoded.root).expect("the grid is a part");
+    let known = energyml_build::read::pieces_of_object(&store, GRID_UUID)
+        .expect("the grid reads back")
+        .into_iter()
+        .find_map(|(_, source)| match source {
+            Source::Object(known) => Some(known),
+            _ => None,
+        })
+        .expect("the grid as an object");
+
+    let plan = planned(&with_grid(&lattice_export(), known), &on_grid());
+    let horizon = only_role(&plan, "representation");
+    let selection =
+        &horizon.json["Geometry"]["Points"]["SupportingGeometry"]["NodeIndicesOnSupportingRepresentation"];
+    assert_eq!(selection["StartValue"], json!(15));
+    assert_eq!(selection["Offset"][0]["Value"], json!(2));
+    assert_eq!(selection["Offset"][1]["Value"], json!(2));
+    assert_eq!(selection["Offset"][0]["Count"], json!(NJ - 1));
+    assert_eq!(selection["Offset"][1]["Count"], json!(NI - 1));
+
+    // The horizon written beside the grid, then read the way any consumer does.
+    let made = energyml_build::apply::apply_with(&plan, &mut store, &when(), false);
+    assert!(made.invalid.is_empty(), "{:#?}", made.invalid);
+    assert!(made.refused.is_empty(), "{:?}", made.refused);
+    let object = store
+        .get_object(&horizon.uuid)
+        .expect("the horizon is in the package");
+    let source = Served {
+        store: &store,
+        plan: &plan,
+    };
+    let geometry = energyml_geometry::geometry::of(object.as_reflect(), &source).expect("the horizon reads");
+    let patch = &geometry.patches[0];
+    assert_eq!(patch.points.len(), NJ * NI);
+    for j in 0..NJ {
+        for i in 0..NI {
+            let got = patch.points[j * NI + i];
+            let [x, y, z] = node(INLINE_STEP, j, i);
+            for (name, read, want) in [("x", got[0], x), ("y", got[1], y)] {
+                assert!(
+                    (read - want).abs() < 1e-6,
+                    "node (inline rank {j}, crossline rank {i}) {name}: {read} != {want}"
+                );
+            }
+            if (j, i) == HOLE {
+                assert!(got[2].is_nan(), "the hole reads back as NaN, got {}", got[2]);
+            } else {
+                assert!((got[2] - z).abs() < 1e-6, "node ({j}, {i}) z: {} != {z}", got[2]);
+            }
+        }
+    }
+}
+
+/// The grid's frame decides before the distance: a `sourceEpsg` that is not
+/// the EPSG code of the grid frame's projected system is refused on
+/// `sourceEpsg`, naming both codes; the same code is accepted. The grid is in
+/// the frame its `Known` states (`crs_epsg`, what the reader of a package
+/// fills from the frame's `ProjectedEpsgCrs`).
+///
+/// Break it: drop the comparison in `seismic_writer::reused_frame` (EPSG:2154
+/// is accepted and only noted), or compare with the wrong side.
+#[test]
+fn a_source_epsg_other_than_the_designated_grid_s_is_refused_naming_both() {
+    let in_23031 = || {
+        let mut known = grid_known(Some(survey_grid_json(GRID_ORIGIN, 6, 8)));
+        known.crs = Some(Ref::new(
+            GRID_CRS,
+            "eml23.LocalEngineeringCompoundCrs",
+            "survey frame",
+        ));
+        known.crs_epsg = Some(23031);
+        known
+    };
+    let why = plan(
+        &with_grid(&lattice_export(), in_23031()),
+        &on_grid().set("sourceEpsg", 2154),
+    )
+    .expect_err("accepted");
+    assert!(
+        why.contains("sourceEpsg") && why.contains("EPSG:2154") && why.contains("EPSG:23031"),
+        "{why}"
+    );
+    let plan = planned(
+        &with_grid(&lattice_export(), in_23031()),
+        &on_grid().set("sourceEpsg", 23031),
+    );
+    assert!(says(&plan).contains(&"frame-from-survey"), "{:?}", says(&plan));
+    // The grid's frame is recorded as `crs`, the grid as the `input`.
+    let crs: Vec<&Value> = plan
+        .activity
+        .parameters
+        .iter()
+        .filter_map(|p| match p {
+            Parameter::Object { title, reference } if title == "crs" => Some(reference),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(crs.len(), 1, "{crs:?}");
+    assert_eq!(crs[0]["Uuid"], json!(GRID_CRS));
+}
+
+/// A RESQML 2.0.1 grid is refused by name, never read half: its nodes are on a
+/// `Grid2dPatch`, and a 2.2 horizon names a grid of its own release.
+///
+/// Break it: drop the release check in `seismic_writer::designated_grid` (the
+/// refusal becomes a missing count, which does not say what to do).
+#[test]
+fn a_resqml_2_0_1_grid_is_refused_by_name() {
+    let mut known = grid_known(Some(survey_grid_json(GRID_ORIGIN, 6, 8)));
+    known.reference = Some(Ref::new(
+        GRID_UUID,
+        "resqml20.obj_Grid2dRepresentation",
+        "ST0202 grid",
+    ));
+    let why = plan(&with_grid(&lattice_export(), known), &on_grid()).expect_err("accepted");
+    assert!(
+        why.contains("surveyGrid") && why.contains("RESQML 2.0.1") && why.contains("translate"),
+        "{why}"
+    );
+}

@@ -24,7 +24,7 @@
 //! A `Grid2dRepresentation` is the textbook case of contour lines, and it used
 //! to be refused (*this shape has no triangle*), sending its user to
 //! `triangulate`, which would have forgotten the cells and laid triangles over
-//! the grid's holes. Its cells are now read by [`super::support::Faces::of`]
+//! the grid's holes. Its cells are now read by `support::Faces::of`
 //! (the one reading of a grid's cells) and contoured **cell by cell**, a cell
 //! that touches a node without a value **skipped whole** and counted
 //! (`cells-skipped`).
@@ -38,17 +38,27 @@
 //! rule, beside one that is tested. Cutting by the shared rule costs a little
 //! bias along the diagonal (a contour is straight across each half-cell rather
 //! than bilinear across the cell), and buys two facts: the saddle of a cell is
-//! decided once - the diagonal's two corners are joined - and **a grid's
-//! contour lies exactly on the contour of its triangulation by cells**.
+//! decided once - the diagonal's two corners are joined - and **on the complete
+//! cells, a grid's contour lies exactly on the contour of its triangulation by
+//! cells**. Not along a hole: a cell of three nodes is one triangle of
+//! `triangulate-grid-by-cells`, and is skipped whole here.
+//!
+//! The same cut is applied to a mesh of **quadrilaterals** listed one by one
+//! (`Topology::Quads`), which is no grid: its cells are counted and said as
+//! quadrilaterals, not as grid cells.
 //!
 //! # The levels: a count, or a spacing
 //!
 //! `count` cuts the range into that many intervals, and every multiple of the
 //! resulting step inside the range is a level - rarely a round number, since the
 //! step is the range divided. `spacing` gives the step itself (every 10 ms), with
-//! an optional `start` the levels are counted from; the two are alternatives,
-//! and given together they are refused by name. Both are
-//! `energyml_analysis::isocontour`'s levels, never computed here.
+//! an optional `start`, **the origin the levels are counted from**: the levels
+//! are `start + k * spacing` for every whole `k` that falls inside the range,
+//! negative `k` included, so `start` is not the first level drawn and need not
+//! lie in the range. The two are alternatives, and given together they are
+//! refused by name. Both are `energyml_analysis::isocontour`'s levels, never
+//! computed here. The activity records `spacing`, `start`, each `level`, `low`
+//! and `high` in one unit, the unit of the contoured values.
 //!
 //! # Curves, bands, or both
 //!
@@ -125,13 +135,19 @@ pub struct IsocontoursParams {
     /// `count + 1`.
     #[param(default = 10.0, optional, min = 1.0, max = 1000.0, without = ["spacing"])]
     pub count: f64,
-    /// the spacing of the levels, in the unit of the contoured values, instead of `count` - every multiple of it inside the range is a level, round numbers a legend can carry
+    /// the spacing of the levels, in the unit of the contoured values, instead of `count` - a positive number; every `start + k * spacing` inside the range is a level, round numbers a legend can carry
     ///
     /// The alternative of `count`, and declared so (`without`): given
     /// together, the two are refused by name before the plan.
-    #[param(min = 0.0, without = ["count"])]
+    ///
+    /// **No bound is declared, on purpose.** The rule is *greater than zero*,
+    /// and a slot's bounds are inclusive (`Need::Number`): `min = 0.0` made the
+    /// template say `in [0, ∞]`, announcing a value the run refuses. Zero, a
+    /// negative or a non-finite spacing is refused by name on `spacing`
+    /// (`isocontour::levels_spaced_from`).
+    #[param(without = ["count"])]
     pub spacing: Option<f64>,
-    /// with `spacing`: the level the others are counted from - they are this plus whole multiples of the spacing; left out, zero
+    /// with `spacing`: the origin the levels are counted from, not the first level drawn - the levels are `start + k * spacing` for every whole `k`, negative ones included, that falls inside the range, so levels below `start` are drawn too and `start` need not lie in the range; left out, zero
     #[param(with = ["spacing"])]
     pub start: Option<f64>,
     /// What the bands are written as.
@@ -186,6 +202,8 @@ struct Field {
     cells: usize,
     /// Of those, the cells skipped whole: a corner of theirs has no value.
     cells_skipped: usize,
+    /// What the cells are called in a message: grid cells, or quadrilaterals.
+    cell_word: &'static str,
 }
 
 /// The surface's faces and the values read on them, or the refusal of a shape
@@ -212,7 +230,40 @@ fn field_of(inputs: &IsocontoursInputs) -> Result<Field, Refusal> {
     let values: Vec<f64> =
         field.unwrap_or_else(|| faces.points.as_chunks::<3>().0.iter().map(|p| p[2]).collect());
     let nodes = faces.points.len() / 3;
+    // **A field of another length is refused for what it is**, before the
+    // cells are sorted: read node by node, a missing value would pass for a
+    // hole, and a field too short would be refused as a grid whose every cell
+    // touches a node without a value - a true message about a false cause.
+    if from_field && values.len() != nodes {
+        return Err(Refusal::on(
+            "field",
+            format!(
+                "holds {} value(s), and `{}` has {nodes} node(s): a contour reads one value per node",
+                values.len(),
+                inputs.shape.name
+            ),
+        ));
+    }
     let cells = faces.quads.len() / 4;
+    // What the cells are, in the words a note uses: the cells of a 2D grid, or
+    // quadrilaterals listed one by one (no grid, though cut the same way).
+    let listed = inputs
+        .shape
+        .geometry
+        .patches
+        .iter()
+        .any(|patch| matches!(patch.topology, Topology::Quads(_)));
+    let gridded = inputs
+        .shape
+        .geometry
+        .patches
+        .iter()
+        .any(|patch| matches!(patch.topology, Topology::Grid { .. }));
+    let cell_word = match (gridded, listed) {
+        (true, false) => "grid cell(s)",
+        (false, true) => "quadrilateral(s)",
+        _ => "cell(s) (of a grid, or quadrilaterals)",
+    };
     let (cut, cells_skipped) = {
         let points = &faces.points;
         let has_value = |at: u32| {
@@ -232,6 +283,7 @@ fn field_of(inputs: &IsocontoursInputs) -> Result<Field, Refusal> {
         from_field,
         cells,
         cells_skipped,
+        cell_word,
     })
 }
 
@@ -268,7 +320,9 @@ impl Operation for Isocontours {
     }
 
     fn check(&self, inputs: &IsocontoursInputs) -> Result<(), Refusal> {
-        field_of(inputs)?;
+        // What the field is (over which piece, on which elements) is judged
+        // before its values are counted: a field on the cells is refused for
+        // being on the cells, not for holding fewer values than the nodes.
         // A field over another piece is not the values of this surface: said,
         // rather than quietly contouring the elevation instead.
         if let Some(field) = &inputs.field
@@ -301,6 +355,7 @@ impl Operation for Isocontours {
                 ),
             ));
         }
+        field_of(inputs)?;
         Ok(())
     }
 
@@ -318,8 +373,8 @@ impl Operation for Isocontours {
             return Err(Refusal::on(
                 "shape",
                 format!(
-                    "every one of the {} cell(s) of `{}` touches a node without a value: there is no complete cell to contour",
-                    found.cells, found.name
+                    "every one of the {} {} of `{}` touches a node without a value: there is no complete cell to contour",
+                    found.cells, found.cell_word, found.name
                 ),
             ));
         }
@@ -433,12 +488,8 @@ impl Operation for Isocontours {
 
         plan.activity.recipe = "isocontours";
         plan.activity.title = format!("isocontours → {title}");
-        // **The input is the surface contoured.** The writer's parameters name
-        // the frame as an `input` (`frame_in`, for every operation), and that
-        // was the only `input` of this activity: a reader learnt the frame,
-        // not what was contoured. The frame goes under `crs`, the slot it was
-        // given in, and the surface, when it is an object, is the `input`.
-        super::support::frame_input_as_crs(&mut plan.activity.parameters);
+        // **The input is the surface contoured**, when it is an object; the
+        // frame is recorded as `crs` by `frame_in`.
         if let Some(surface) = inputs
             .shape
             .known
@@ -487,15 +538,19 @@ impl Operation for Isocontours {
             value: levels.len() as f64,
             uom: None,
         });
+        // **One unit for every value of the levels**: `spacing` and `start` are
+        // in the unit of the contoured values, and so are the levels cut and
+        // their two ends - a reader of `level` alone must not have to look for
+        // its unit on `spacing`, which a run by `count` does not record.
         plan.activity.parameters.push(Parameter::Double {
             title: "low".to_string(),
             value: levels[0],
-            uom: None,
+            uom: values_uom.clone(),
         });
         plan.activity.parameters.push(Parameter::Double {
             title: "high".to_string(),
             value: levels[levels.len() - 1],
-            uom: None,
+            uom: values_uom.clone(),
         });
         // **What was contoured, in the frame's own domain.** The third
         // coordinate of a time horizon is a time, and the label said *the
@@ -528,7 +583,7 @@ impl Operation for Isocontours {
             plan.activity.parameters.push(Parameter::Double {
                 title: "level".to_string(),
                 value: *level,
-                uom: None,
+                uom: values_uom.clone(),
             });
         }
         // And the same list in a sentence, for whoever reads the quote. Rendered from
@@ -558,8 +613,8 @@ impl Operation for Isocontours {
             plan.says.push(Note {
                 key: "cells-skipped",
                 detail: format!(
-                    "{} of the {} grid cell(s) were skipped: a corner of theirs has no value",
-                    found.cells_skipped, found.cells
+                    "{} of the {} {} were skipped: a corner of theirs has no value",
+                    found.cells_skipped, found.cells, found.cell_word
                 ),
             });
         }

@@ -47,9 +47,11 @@
 //! of a seismic horizon cut cell by cell, two triangles `(a,b,c)`, `(a,c,d)`),
 //! and it is the cut the geometry crate already makes to **draw** a grid
 //! (`Geometry::drawable` cuts each cell along the diagonal from `(row, column)`
-//! to `(row + 1, column + 1)`): a triangulated grid therefore lies exactly on
-//! the grid as it was drawn, and a contour of the grid exactly on the contour
-//! of its triangulation.
+//! to `(row + 1, column + 1)`): on the complete cells a triangulated grid
+//! therefore lies exactly on the grid as it was drawn, and a contour of the
+//! grid exactly on the contour of its triangulation. Along a hole they differ:
+//! a cell with three nodes is one triangle in the triangulation and no cell of
+//! the grid's contour, which follows only the complete cells.
 //!
 //! TODO: the two other diagonals the specification names as options - one
 //! alternating from cell to cell, and the shorter in z (to follow a fault

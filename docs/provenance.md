@@ -24,6 +24,14 @@ worth knowing when you read such a package:
   data object, any number) and `inputFile` (a string, any number) are therefore
   declared by all of the canonical templates, so that a new package satisfies the
   rule.
+- **`input` is the object an operation worked on; the coordinate system is `crs`.**
+  An operation that writes in a named frame records it once, as a data object
+  parameter titled `crs` (the slot's own name, which the template declares), and
+  never as an `input`. A package written by an earlier release filed that frame
+  under `input`: it is still read. `energyml_build::read::activity_crs` looks at
+  `crs` first, then at an `input` that names a coordinate system, recognised by
+  the type of the object it designates, never by its position; `stored_views`
+  lists that frame as `crs` and leaves it out of `inputs`.
 - **A whole number is an `IntegerQuantityParameter`.** It has no unit in any
   release (section 3.8, p. 47). In Rust it is `Parameter::Integer`, which is a
   breaking addition to the `Parameter` enum.

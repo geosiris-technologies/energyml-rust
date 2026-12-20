@@ -861,7 +861,11 @@ impl Operation for WellFromPolyline {
     fn suggest(&self, bag: &Pieces, slots: &mut Suggestions<'_>) {
         super::written::suggest_written(bag, self.about().represents, slots);
         let known = bag.objects().map(|(_, k)| k).next();
-        if let Some(unit) = known.and_then(|k| k.vertical_uom.clone()) {
+        // A measured depth is a length: the unit of a frame counting time is
+        // no unit for it, and is not proposed.
+        if let Some(unit) = known.and_then(|k| k.vertical_uom.clone()).filter(|unit| {
+            energyml_domain::units::Dimension::of(unit) != Some(energyml_domain::units::Dimension::Time)
+        }) {
             slots.set("mdUom", serde_json::json!(unit));
         }
         // The topmost Z, to help: the highest elevation, or the smallest depth.

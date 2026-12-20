@@ -1972,7 +1972,7 @@
         "Title": "spacing",
         "MinOccurs": 0,
         "MaxOccurs": 1,
-        "Constraint": "in [0, ∞]"
+        "Constraint": "greater than 0"
       },
       {
         "$type": "eml23.ParameterTemplate",
