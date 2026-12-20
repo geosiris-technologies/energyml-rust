@@ -2657,9 +2657,13 @@ fn the_cut_levels_are_reported_and_not_guessable() {
     assert!(plan.activity.parameters.iter().any(
         |p| matches!(p, energyml_domain::provenance::Parameter::Double { title, .. } if title == "levelCount")
     ));
-    // Where the values come from: the altitude here, for lack of a field in the bag.
+    // Where the values come from: the third coordinate, for lack of a field in
+    // the bag - and this frame (metres, no direction given) says neither an
+    // elevation nor a depth, so the label does not pretend to know which.
+    //
+    // Break it: label the third coordinate `the elevation` whatever the frame.
     assert!(plan.activity.parameters.iter().any(
-        |p| matches!(p, energyml_domain::provenance::Parameter::Text { title, value } if title == "contoured" && value == "the elevation")
+        |p| matches!(p, energyml_domain::provenance::Parameter::Text { title, value } if title == "contoured" && value == "the z coordinate")
     ));
 }
 

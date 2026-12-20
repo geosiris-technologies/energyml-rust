@@ -7,7 +7,8 @@
 //! every module, so existing `energyml_analysis::…` paths keep resolving.
 //!
 //! Contents: interpolation (`idw`, `kriging`, `variogram`, `rbf`, `mba`,
-//! `mba_frame`), meshing (`triangulate`, `isocontour`, `isosurface`, `resample`, `densify`,
+//! `mba_frame`), meshing (`triangulate`, `grid_cells` - a 2D grid's cells cut into
+//! triangles by one rule -, `isocontour`, `isosurface`, `resample`, `densify`,
 //! `loft`, `outline`, `cells`, `nodes`, `extend`) and tools (`measure`, `polyline`,
 //! `barrier`, `vector`, `buckets` - the one grid of buckets that finds what lies near a position
 //! without a sweep of everything - and the private `solve`).
@@ -31,6 +32,7 @@ pub mod buckets;
 pub mod cells;
 pub mod densify;
 pub mod extend;
+pub mod grid_cells;
 pub mod idw;
 pub mod isocontour;
 pub mod isosurface;
@@ -53,7 +55,9 @@ pub mod vector;
 pub use barrier::Barriers;
 pub use densify::{Along, Densified, Placement, densify};
 pub use idw::{Idw, IdwAnswer};
-pub use isocontour::{At, Contour, Polyline, Segment, chain, contour, contours, levels, levels_spaced};
+pub use isocontour::{
+    At, Contour, Polyline, Segment, chain, contour, contours, levels, levels_spaced, levels_spaced_from,
+};
 pub use kriging::{KrigingAnswer, Ordinary};
 pub use rbf::{Kernel, Rbf, RbfAnswer};
 pub use resample::{plan_distance, resample};
@@ -121,6 +125,20 @@ pub enum Error {
     NotTriangles { given: usize },
     #[error("a triangle names node {at} where the surface has {nodes}")]
     NodeOutOfRange { at: usize, nodes: usize },
+
+    // -- Grid cells (a cell list of the wrong length is `NotQuads`, below) --
+    #[error(
+        "none of the {cells} cell(s) has three corners with a value ({without_value} node(s) have none) - there is no triangle to make"
+    )]
+    NoCell { cells: usize, without_value: usize },
+    #[error(
+        "triangle {triangle} has no area in plan - the grid's two directions are parallel, or a step is zero"
+    )]
+    FlatTriangle { triangle: usize },
+    #[error(
+        "the triangles do not all turn the same way in plan: {counter} counter-clockwise and {clockwise} clockwise - the grid folds over itself"
+    )]
+    OrientationMixed { counter: usize, clockwise: usize },
 
     // -- Iso-surfaces -----------------------------------------------------
     #[error("a lattice of {dims:?} nodes has no cell: each of its three dimensions needs at least two nodes")]

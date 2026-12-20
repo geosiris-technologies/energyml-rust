@@ -376,7 +376,11 @@ fn each_group_of_settings_applies_under_its_tick() {
             is: vec!["true"]
         }
     );
-    assert_eq!(applies("count"), Applies::Always);
+    // `count` and `spacing` are alternatives: each applies while the other is
+    // not given.
+    assert_eq!(applies("count"), Applies::Without(&["spacing"]));
+    assert_eq!(applies("spacing"), Applies::Without(&["count"]));
+    assert_eq!(applies("start"), Applies::With(&["spacing"]));
     // And a flag's value, a boolean on the wire, satisfies the word `true`.
     let under_lines = applies("title");
     assert!(under_lines.now(|_| true, |_| true, |_| Some(serde_json::Value::Bool(true))));

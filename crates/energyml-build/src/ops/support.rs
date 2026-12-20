@@ -345,6 +345,29 @@ pub(crate) fn suggested_title(pieces: &Pieces) -> Option<String> {
     })
 }
 
+/// **What names the first shape of the bag**: the title of the object behind it
+/// (its `X (object)` companion), else its name in the bag - what `Shape::title`
+/// says of a bound shape, read before binding.
+///
+/// [`suggested_title`] answers the first piece's *name* for a shape, which for
+/// a shape read from the package is the slot it came in by (`shape`, `grid`):
+/// a contour of a horizon was suggested the title `shape`. An operation whose
+/// written object stands for one surface builds its title from this instead;
+/// the others keep `suggested_title` as it is.
+pub(crate) fn shape_title(pieces: &Pieces) -> Option<String> {
+    crate::declare::paired(pieces)
+        .into_iter()
+        .find(|piece| matches!(piece.source, Source::Shape { .. }))
+        .map(|piece| {
+            piece
+                .known
+                .and_then(|known| known.reference.as_ref())
+                .map(|reference| reference.title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| piece.name.to_string())
+        })
+}
+
 /// The frame, from the typed block - chosen in the package or created here.
 ///
 /// `known` is what the inputs knew of their objects: it resolves a `crs`
@@ -565,6 +588,30 @@ pub fn frame_in(
         ],
         place: Some((target, source_epsg)),
     })
+}
+
+/// **The frame of the package recorded under `crs`, its slot's name**, rather
+/// than under `input` - for an operation whose activity records the object it
+/// read as its `input`.
+///
+/// [`frame_in`] records a named frame as an `input`, for every operation that
+/// writes through it. An operation that also records the representation it
+/// read (`isocontours`, `triangulate-grid-by-cells`) would then list the frame
+/// and the surface under one title, and a reader of `input` could not tell the
+/// object worked on from the system its coordinates are in - the defect of a
+/// contour activity whose only `input` was the frame. Under `crs` the frame is
+/// what the template declares it to be, a setting (`record_choices` then
+/// leaves it as it is, the title being taken). Called on the writer's
+/// parameters **before** the operation adds its own `input`; the other
+/// operations keep the frame under `input` until that is decided for all.
+pub(crate) fn frame_input_as_crs(parameters: &mut [Parameter]) {
+    for parameter in parameters {
+        if let Parameter::Object { title, .. } = parameter
+            && title.as_str() == "input"
+        {
+            *title = "crs".to_string();
+        }
+    }
 }
 
 /// Foreign positions, placed into the frame - or refused when the frame is

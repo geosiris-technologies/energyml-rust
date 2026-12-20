@@ -87,6 +87,7 @@ pub mod time_series;
 pub mod transform;
 pub mod triangles;
 pub mod triangulate;
+pub mod triangulate_grid;
 pub mod well;
 pub mod well_logs;
 pub mod well_markers;
@@ -112,6 +113,7 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(polylines_from_cloud::PolylinesFromCloud),
         crate::operation::typed(triangles::Triangles),
         crate::operation::typed(triangulate::Triangulate),
+        crate::operation::typed(triangulate_grid::TriangulateGridByCells),
         crate::operation::typed(isocontours::Isocontours),
         crate::operation::typed(isosurface::Isosurface),
         crate::operation::typed(cross_section::CrossSection),

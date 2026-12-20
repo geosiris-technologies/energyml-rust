@@ -95,13 +95,51 @@ About ninety, grouped by what they do:
 | Foundations | crs, collection, representation sets, new version, edit, attach, media, colormap, table-link, along-well-view |
 | Import | pointsets and polylines from GeoJSON, wells and properties from CSV/JSON tables (with OSDU column templates), WITSML wells and logs, terrain, GeoSciML GeologicUnit import (tested with SIGEOL exports) |
 | Wells | well, well plan, blocked wellbore, computed tops, contacts |
-| Surfaces | interpolate (IDW, kriging, MBA), triangulate, isocontours, surface maps (dip, curvature), remesh, densify, extend, clip, loft, outline, intersect, project, measure, thickness, zone statistics, isosurface (an iso-surface kept as a surface) |
+| Surfaces | interpolate (IDW, kriging, MBA), triangulate, triangulate-grid-by-cells, isocontours (of a triangulated surface or a 2D grid), surface maps (dip, curvature), remesh, densify, extend, clip, loft, outline, intersect, project, measure, thickness, zone statistics, isosurface (an iso-surface kept as a surface) |
 | Structural | fault, fault throw, horizon law, boundary, stratigraphy, structural organisation, earth model, cross section |
 | Grids and properties | IJK grid, faulted grid, local grid, grid properties, sub-representation, time series, combine (a property derived from two others) |
 | PRODML and WITSML | fluid sample, pressure transient analysis, injection test, product flow model |
 
 Run `energyml create --list` for the list your build has, and
 `energyml create --list --from your-file.geojson` for what a given input allows.
+
+### A 2D grid as triangles, and its contour lines
+
+A horizon picked on a seismic survey is a `Grid2dRepresentation`. Two operations
+read its cells directly, by one rule (`energyml_geostat::grid_cells`), so the
+triangulated grid and the contour of the grid agree line for line:
+
+- **`triangulate-grid-by-cells`** writes the grid as a `TriangulatedSetRepresentation`.
+  The nodes with a value are kept and renumbered compactly; each keeps its `x, y` from
+  the lattice and its `z`. A cell with four nodes with a value gives two triangles on
+  the same diagonal in every cell, a cell with three gives one triangle, a cell with
+  fewer gives none. The orientation of every triangle is measured in plan: a mix is
+  refused by name, as a triangulated set requires one orientation. The written surface
+  keeps the grid's frame (`crs`), its interpretation (`interpretation`) and its role
+  (`surfaceRole`, `map` or `pick`, suggested from the grid, asked when the grid states
+  none). The activity records `nodeCount`, `triangleCount`, `completeCells`,
+  `threeNodeCells` and `nodesWithoutValue`. Only the fixed diagonal is offered for now
+  (`cellRule` = `fixed-diagonal`). `triangulate` is not the same operation: it decides
+  triangles over a cloud, and would cross the holes of a grid.
+- **`isocontours`** takes the grid as it is. Each complete cell is cut into its two
+  triangles and contoured; a cell that touches a node without a value is skipped whole
+  and counted (note `cells-skipped`), so the lines stop at the holes.
+
+The levels of `isocontours` are either a **`count`** of intervals over the range (the
+default, 10: every multiple of the range divided by the count is a level), or a
+**`spacing`**, for round levels a legend can carry: every multiple of the spacing
+inside the range, counted from **`start`** when it is given (zero otherwise). `count`
+and `spacing` are alternatives, and giving both is refused by name.
+
+```sh
+energyml create triangulate-grid-by-cells --from model.epc#<grid uuid> --into model.epc --out model+cells.epc
+energyml create isocontours --from model.epc#<grid uuid> --set spacing=10 --set start=5 --into model.epc --out model+contours.epc
+```
+
+The activity of `isocontours` records the surface contoured as its `input` and the
+frame under `crs`; `contoured` says what the values were (`the time`, `the elevation`,
+`the depth`, `the z coordinate` when the frame does not say which way z counts, or
+`a field of the bag`).
 
 ### Derived properties, links and view results
 

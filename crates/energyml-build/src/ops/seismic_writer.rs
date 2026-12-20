@@ -1,18 +1,25 @@
-//! The objects a seismic horizon export becomes: the survey (a
+//! The objects a seismic horizon export becomes: a horizon (a
+//! `Grid2dRepresentation` with the `BoundaryFeature` and
+//! `HorizonInterpretation` it represents) and, only on request, a survey (a
 //! `SeismicLatticeFeature`, the `GenericFeatureInterpretation` that interprets
-//! it and the survey's `Grid2dRepresentation`) and a horizon (a
-//! `Grid2dRepresentation` over the survey's nodes, with the
-//! `BoundaryFeature` and `HorizonInterpretation` it represents).
+//! it and the survey's `Grid2dRepresentation`).
 //!
-//! # Why the horizon borrows its x, y
+//! # Where the horizon's x, y come from
 //!
-//! A horizon picked on a survey is a *map over the survey's nodes*: its
-//! x, y are the survey's, only the z is its own. RESQML states exactly that
-//! with `Point3dZValueArray`, whose `SupportingGeometry` is a
-//! `Point3dFromRepresentationLatticeArray` naming the survey grid and
-//! selecting its nodes, and whose `ZValues` is the only array stored. Twenty
-//! horizons then share one survey instead of storing its coordinates twenty
-//! times (the reader side is `energyml_geometry::derived`).
+//! - **By default, from the horizon itself** ([`Support::Own`]): the
+//!   `SupportingGeometry` of its `Point3dZValueArray` is a
+//!   `Point3dLatticeArray` (RESQML 2.2 `Geometry.xsd`: the supporting geometry
+//!   of a `Point3dZValueArray` is any `AbstractPoint3dArray`), the form `grid`
+//!   writes. No object is created for a survey this export does not hold.
+//! - **From a survey grid** ([`Support::Laid`]): a horizon picked on a survey
+//!   is a *map over the survey's nodes*: its x, y are the survey's, only the z
+//!   is its own. RESQML states that with a
+//!   `Point3dFromRepresentationLatticeArray` naming the survey grid and
+//!   selecting its nodes, `ZValues` being the only array stored. Twenty
+//!   horizons then share one survey instead of storing its coordinates twenty
+//!   times (the reader side is `energyml_geometry::derived`). The grid is the
+//!   one the caller designated, a survey of the package found by title, or one
+//!   written here (`survey = write`).
 //!
 //! # Rules this file follows
 //!
@@ -193,8 +200,38 @@ fn dimension(axis: &str, step: [f64; 2], count: usize) -> Result<Value, Refusal>
     }))
 }
 
+/// **The one construction of a lattice's quadrillage**: a `Point3dLatticeArray`
+/// (RESQML 2.2 `Geometry.xsd`, `Point3dLatticeArray`) with the lattice's origin
+/// and its two dimensions, slow axis (inline) first, as `grid` orders them.
+///
+/// Written by the survey grid ([`survey`]) and by a horizon that carries its own
+/// quadrillage ([`Support::Own`]): one construction, so the two agree.
+fn lattice_array(lattice: &Lattice) -> Result<Value, Refusal> {
+    check_axes(lattice)?;
+    let (nj, ni) = (lattice.inline.count, lattice.crossline.count);
+    let slow = dimension("inline", lattice.inline_step, nj)?;
+    let fast = dimension("crossline", lattice.crossline_step, ni)?;
+    let mut points = json!({
+        "$type": "resqml22.Point3dLatticeArray",
+        "Origin": {
+            "$type": "resqml22.Point3d",
+            "Coordinate1": lattice.origin[0],
+            "Coordinate2": lattice.origin[1],
+            "Coordinate3": 0.0,
+        },
+        "Dimension": [slow, fast],
+    });
+    // Stated only when measured: RESQML TRG 2.2 (Point3dLatticeArray) says to
+    // leave the element out when it is not known.
+    if lattice.is_orthogonal() {
+        points["AllDimensionsAreOrthogonal"] = json!(true);
+    }
+    Ok(points)
+}
+
 /// **The survey**: its feature, the interpretation of the feature and the
-/// grid over the lattice.
+/// grid over the lattice. Written only on request (`survey = write`): by
+/// default a horizon carries its own quadrillage and no survey is invented.
 ///
 /// `crs` is the `LocalEngineeringCompoundCrs` the geometry names; `seed` and
 /// `rank` derive every uuid, so two runs of one input write the same ones.
@@ -206,11 +243,8 @@ pub(crate) fn survey(
     cx: &Context<'_>,
     rank: &mut usize,
 ) -> Result<SurveyWritten, Refusal> {
-    check_axes(lattice)?;
+    let points = lattice_array(lattice)?;
     let (nj, ni) = (lattice.inline.count, lattice.crossline.count);
-    // Slow axis (inline) first, as `grid` orders its dimensions.
-    let slow = dimension("inline", lattice.inline_step, nj)?;
-    let fast = dimension("crossline", lattice.crossline_step, ni)?;
 
     let feature_uuid = support::next_uuid(cx.identity, &format!("survey-feature:{seed}"), rank)?;
     let interpretation_uuid =
@@ -249,22 +283,6 @@ pub(crate) fn survey(
         "Citation": support::citation(cx.when, &interpretation_title),
         "InterpretedFeature": reference(&feature_uuid, feature_type, &feature_title),
     });
-
-    let mut points = json!({
-        "$type": "resqml22.Point3dLatticeArray",
-        "Origin": {
-            "$type": "resqml22.Point3d",
-            "Coordinate1": lattice.origin[0],
-            "Coordinate2": lattice.origin[1],
-            "Coordinate3": 0.0,
-        },
-        "Dimension": [slow, fast],
-    });
-    // Stated only when measured: RESQML TRG 2.2 (Point3dLatticeArray) says to
-    // leave the element out when it is not known.
-    if lattice.is_orthogonal() {
-        points["AllDimensionsAreOrthogonal"] = json!(true);
-    }
 
     let grid = json!({
         "$type": grid_type,
@@ -332,13 +350,30 @@ pub(crate) struct OnSurvey<'a> {
     pub at: Placement,
 }
 
-/// **A horizon**: a grid whose points are the survey's nodes with the
-/// lattice's z, and the feature and interpretation it represents unless an
-/// `interpretation` is named. With `on` absent it covers every node of the
-/// survey; with `on`, the survey's nodes from `on.at.start`, every `on.at.step`.
+/// Where a horizon's x, y come from.
+pub(crate) enum Support<'a> {
+    /// **The default**: the horizon carries its own quadrillage, a
+    /// `Point3dLatticeArray` in the `SupportingGeometry` of its
+    /// `Point3dZValueArray` - the form `grid` writes. No other object is
+    /// referenced or created.
+    Own,
+    /// The horizon is a map over the nodes of a survey grid: a
+    /// `Point3dFromRepresentationLatticeArray` naming it.
+    Laid {
+        /// The reference [`survey`] returned, or the one of a grid of the package.
+        grid: &'a Value,
+        /// Which of the grid's nodes the horizon takes; `None` covers them all.
+        on: Option<&'a OnSurvey<'a>>,
+    },
+}
+
+/// **A horizon**: a grid whose points are the lattice's nodes with its z, and
+/// the feature and interpretation it represents unless an `interpretation` is
+/// named. With [`Support::Own`] it states the quadrillage itself; with
+/// [`Support::Laid`] it covers every node of the grid named, or, with `on`, the
+/// grid's nodes from `on.at.start`, every `on.at.step`.
 ///
-/// `survey_grid` is the reference [`survey`] returned (or one of the package),
-/// `file` the external HDF5 file the z values go to.
+/// `file` is the external HDF5 file the z values go to.
 ///
 /// What the selection states is what the reader applies
 /// (`energyml_geometry::derived::indices_on`): `StartValue` is the flattened
@@ -348,8 +383,7 @@ pub(crate) struct OnSurvey<'a> {
 pub(crate) fn horizon_on(
     title: &str,
     lattice: &Lattice,
-    on: Option<&OnSurvey<'_>>,
-    survey_grid: &Value,
+    base: Support<'_>,
     crs: &Value,
     interpretation: Option<&Value>,
     domain: Domain,
@@ -408,23 +442,40 @@ pub(crate) fn horizon_on(
     let path = format!("/resqml22/{uuid}/z");
     let (nj_i, ni_i) = (nj as i64, ni as i64);
 
-    // Slow axis first. On the whole survey: start 0 and a step of 1 along each
-    // axis; on a part of it, the flattened start of the first node and the
-    // steps the placement measured. `count - 1` increments (an axis selects
-    // `Count + 1` nodes).
-    let (start, steps) = match on {
-        Some(on) => (
-            (on.at.start[0] * on.at.extent[1] + on.at.start[1]) as i64,
-            [on.at.step[0] as i64, on.at.step[1] as i64],
-        ),
-        None => (0, [1, 1]),
-    };
-    let axis = |count: usize, step: i64| {
-        json!({
-            "$type": "eml23.IntegerConstantArray",
-            "Value": step,
-            "Count": count - 1,
-        })
+    let (on, supporting_geometry) = match base {
+        Support::Own => (None, lattice_array(lattice)?),
+        Support::Laid { grid, on } => {
+            // Slow axis first. On the whole survey: start 0 and a step of 1
+            // along each axis; on a part of it, the flattened start of the
+            // first node and the steps the placement measured. `count - 1`
+            // increments (an axis selects `Count + 1` nodes).
+            let (start, steps) = match on {
+                Some(on) => (
+                    (on.at.start[0] * on.at.extent[1] + on.at.start[1]) as i64,
+                    [on.at.step[0] as i64, on.at.step[1] as i64],
+                ),
+                None => (0, [1, 1]),
+            };
+            let axis = |count: usize, step: i64| {
+                json!({
+                    "$type": "eml23.IntegerConstantArray",
+                    "Value": step,
+                    "Count": count - 1,
+                })
+            };
+            (
+                on,
+                json!({
+                    "$type": "resqml22.Point3dFromRepresentationLatticeArray",
+                    "NodeIndicesOnSupportingRepresentation": {
+                        "$type": "eml23.IntegerLatticeArray",
+                        "StartValue": start,
+                        "Offset": [axis(nj, steps[0]), axis(ni, steps[1])],
+                    },
+                    "SupportingRepresentation": grid,
+                }),
+            )
+        }
     };
     let object = json!({
         "$type": "resqml22.Grid2dRepresentation",
@@ -440,15 +491,7 @@ pub(crate) fn horizon_on(
             "LocalCrs": crs,
             "Points": {
                 "$type": "resqml22.Point3dZValueArray",
-                "SupportingGeometry": {
-                    "$type": "resqml22.Point3dFromRepresentationLatticeArray",
-                    "NodeIndicesOnSupportingRepresentation": {
-                        "$type": "eml23.IntegerLatticeArray",
-                        "StartValue": start,
-                        "Offset": [axis(nj, steps[0]), axis(ni, steps[1])],
-                    },
-                    "SupportingRepresentation": survey_grid,
-                },
+                "SupportingGeometry": supporting_geometry,
                 "ZValues": {
                     "$type": "eml23.FloatingPointExternalArray",
                     "Values": support::external(file, &path, &[nj_i, ni_i]),
@@ -958,12 +1001,16 @@ pub(crate) fn laid_on(
 /// survey's grid names, and no object to create. A `crs` that names another
 /// system is refused - the horizon would be written in a frame its survey is
 /// not in; a `sourceEpsg` is not needed and is said to be unused.
+///
+/// `survey` is the title the messages call the survey by, `crs` the reference
+/// to the system its grid names.
 pub(crate) fn reused_frame(
-    existing: &Existing,
+    survey: &str,
+    crs: &Value,
     params: &FrameParams,
     says: &mut Vec<Note>,
 ) -> Result<Frame, Refusal> {
-    let uuid = existing.crs["Uuid"].as_str().unwrap_or_default();
+    let uuid = crs["Uuid"].as_str().unwrap_or_default();
     if let Some(given) = params.crs.as_ref().map(|crs| &crs.0) {
         let named = match given {
             Value::Object(_) => given["Uuid"].as_str(),
@@ -976,8 +1023,7 @@ pub(crate) fn reused_frame(
             return Err(Refusal::on(
                 "crs",
                 format!(
-                    "`crs` is {named}, and the survey `{}` of the package is in {uuid}: a horizon is written in the frame of the survey it is laid on",
-                    existing.feature.title
+                    "`crs` is {named}, and the survey `{survey}` of the package is in {uuid}: a horizon is written in the frame of the survey it is laid on"
                 ),
             ));
         }
@@ -986,13 +1032,12 @@ pub(crate) fn reused_frame(
         says.push(Note {
             key: "frame-from-survey",
             detail: format!(
-                "the horizon is laid on the survey `{}` of the package and takes its frame ({uuid}): `sourceEpsg` creates nothing here",
-                existing.feature.title
+                "the horizon is laid on the survey `{survey}` of the package and takes its frame ({uuid}): `sourceEpsg` creates nothing here"
             ),
         });
     }
     Ok(Frame {
-        crs: existing.crs.clone(),
+        crs: crs.clone(),
         objects: Vec::new(),
         place: None,
         parameters: Vec::new(),
@@ -1002,5 +1047,260 @@ pub(crate) fn reused_frame(
         // package is, and no horizon writer uses it.
         kind: None,
         says: Vec::new(),
+    })
+}
+
+// ------------------------------------- a survey grid designated by identity
+
+/// The slot a survey grid is designated in: the name its refusals carry.
+pub(crate) const GRID_SLOT: &str = "surveyGrid";
+
+/// A survey grid the caller **designated** as an object of the package - the
+/// 2D grid of a survey, read as far as a horizon needs. Nothing of it is
+/// written or modified: the horizon names it and no more.
+pub(crate) struct Designated {
+    /// The grid, as the caller resolved it (by its full identity).
+    pub grid: Ref,
+    /// The `LocalCrs` the grid names, as a reference.
+    pub crs: Value,
+    /// The grid's geometry: its two axes numbered by rank (the first node is
+    /// rank 0, one rank per node), its origin and its steps - no height.
+    pub lattice: Lattice,
+}
+
+/// The `Point3dLatticeArray` a grid's `Points` hold: the array itself, or the
+/// `SupportingGeometry` of a `Point3dZValueArray` (RESQML 2.2 `Geometry.xsd`,
+/// `Point3dZValueArray`: its `SupportingGeometry` is any `AbstractPoint3dArray`,
+/// so a lattice is the form `grid` writes). `None` for any other array.
+fn lattice_in(points: &Value) -> Option<&Value> {
+    let kind = points["$type"].as_str().unwrap_or_default();
+    if kind.ends_with("Point3dLatticeArray") || (kind.is_empty() && points["Dimension"].is_array()) {
+        return Some(points);
+    }
+    if kind.ends_with("Point3dZValueArray") {
+        let support = &points["SupportingGeometry"];
+        let inner = support["$type"].as_str().unwrap_or_default();
+        if inner.ends_with("Point3dLatticeArray") || (inner.is_empty() && support["Dimension"].is_array()) {
+            return Some(support);
+        }
+    }
+    None
+}
+
+/// **The survey grid a caller designated**: the object the `surveyGrid` input
+/// resolved (by identity - the one door is the caller's, a bare uuid is already
+/// changed into a full reference by then), checked to be a `Grid2dRepresentation`
+/// laid out as a regular point lattice and read as far as a horizon needs.
+///
+/// Refused by name, never guessed at: an input with no reference, an object
+/// that is no `Grid2dRepresentation`, an object that was not read from the
+/// package (one absent from it has no grid to lay a horizon on), a grid whose
+/// points are not a lattice of two dimensions with a constant spacing, a tilted
+/// lattice, a grid naming no coordinate system.
+///
+/// TODO(verify): the JSON read here is the workspace encoding of the object,
+/// read with the field names this crate writes (see [`existing_survey`]).
+pub(crate) fn designated_grid(input: &ObjectIn) -> Result<Designated, Refusal> {
+    let Some(grid) = input.known.reference.as_ref() else {
+        return Err(Refusal::on(
+            GRID_SLOT,
+            format!(
+                "`{}` was given without a reference: a survey grid is designated by the identity of an object of the package",
+                input.name
+            ),
+        ));
+    };
+    let refuse = |what: &str| {
+        Refusal::on(
+            GRID_SLOT,
+            format!(
+                "`{}` ({}) cannot be the survey grid the horizon is laid on: {what}",
+                grid.title,
+                grid.uri()
+            ),
+        )
+    };
+    if !grid.qualified_type.ends_with("Grid2dRepresentation") {
+        return Err(refuse(&format!(
+            "it is a `{}`, and a Grid2dRepresentation is wanted",
+            grid.qualified_type
+        )));
+    }
+    let json = input.known.json.as_ref().ok_or_else(|| {
+        refuse("its object was not read from the package - an object that is not in the package has no grid to lay a horizon on")
+    })?;
+
+    let counts = (
+        int_of(&json["SlowestAxisCount"]).and_then(|n| usize::try_from(n).ok()),
+        int_of(&json["FastestAxisCount"]).and_then(|n| usize::try_from(n).ok()),
+    );
+    let (slow, fast) = match counts {
+        (Some(slow), Some(fast)) if slow >= 2 && fast >= 2 => (slow, fast),
+        _ => {
+            return Err(refuse(
+                "it does not state `SlowestAxisCount` and `FastestAxisCount`, each of at least 2 nodes",
+            ));
+        }
+    };
+    let geometry = &json["Geometry"];
+    let lattice_json = lattice_in(&geometry["Points"]).ok_or_else(|| {
+        refuse(
+            "its points are not a point lattice (a Point3dLatticeArray, alone or under a Point3dZValueArray): the horizon's nodes cannot be matched against them",
+        )
+    })?;
+    let dimensions = lattice_json["Dimension"]
+        .as_array()
+        .filter(|dimensions| dimensions.len() == 2)
+        .ok_or_else(|| refuse("its lattice does not have two dimensions"))?;
+    let step_of = |dimension: &Value, count: usize, axis: &str| -> Result<[f64; 2], Refusal> {
+        if dimension["Direction"]["Coordinate3"]
+            .as_f64()
+            .is_some_and(|z| z.abs() > 1e-9)
+        {
+            return Err(refuse(&format!(
+                "its {axis} dimension leaves the plane (a vertical component in its direction): a horizon is laid on a flat lattice"
+            )));
+        }
+        step_from_dimension(dimension, count).ok_or_else(|| {
+            refuse(&format!(
+                "its {axis} dimension is not a direction with a constant spacing of {} interval(s)",
+                count - 1
+            ))
+        })
+    };
+    // The slow axis comes first, as RESQML orders the dimensions of a 2D grid
+    // and as this crate writes them.
+    let inline_step = step_of(&dimensions[0], slow, "slowest-axis")?;
+    let crossline_step = step_of(&dimensions[1], fast, "fastest-axis")?;
+    let origin = [
+        lattice_json["Origin"]["Coordinate1"]
+            .as_f64()
+            .ok_or_else(|| refuse("its lattice has no origin"))?,
+        lattice_json["Origin"]["Coordinate2"]
+            .as_f64()
+            .ok_or_else(|| refuse("its lattice has no origin"))?,
+    ];
+    let crs = geometry["LocalCrs"].clone();
+    if !crs["Uuid"].is_string() {
+        return Err(refuse("it names no coordinate system"));
+    }
+    let norms = inline_step[0].hypot(inline_step[1]) * crossline_step[0].hypot(crossline_step[1]);
+    if !(norms.is_finite() && norms > 0.0) {
+        return Err(refuse("its steps are not distances"));
+    }
+    let cosine = (inline_step[0] * crossline_step[0] + inline_step[1] * crossline_step[1]) / norms;
+    Ok(Designated {
+        grid: grid.clone(),
+        crs,
+        lattice: Lattice {
+            inline: Axis {
+                first: 0,
+                increment: 1,
+                count: slow,
+            },
+            crossline: Axis {
+                first: 0,
+                increment: 1,
+                count: fast,
+            },
+            origin,
+            inline_step,
+            crossline_step,
+            cosine,
+            max_residual: 0.0,
+            z: Vec::new(),
+            holes: 0,
+            valueless: 0,
+        },
+    })
+}
+
+/// **Where a horizon sits on a designated grid**, by position: a grid carries
+/// no inline and crossline numbers, so the horizon's nodes are matched against
+/// the grid's by where they are.
+///
+/// The horizon's first node must fall on a node of the grid, and its two steps
+/// must run along the grid's two axes, a whole number of grid steps at a time
+/// (its inline axis along the grid's slowest axis, its crossline axis along the
+/// fastest). That is proved on the four corners of the horizon, to `tolerance`
+/// (the tolerance the lattice was fitted with: `positionTolerance`, in the unit
+/// of the plane of the frame), and the horizon must stay inside the grid. A
+/// horizon that does not fit is **refused**, naming the measure: it is never
+/// laid on a grid it does not match, and the grid is never modified.
+pub(crate) fn laid_on_grid(
+    target: &Designated,
+    horizon: &Lattice,
+    who: &str,
+    tolerance: f64,
+) -> Result<Placement, Refusal> {
+    let survey = &target.lattice;
+    let refuse = |why: String| {
+        Refusal::on(
+            GRID_SLOT,
+            format!(
+                "{who} does not match the grid `{}` ({}): {why} - the grid is not modified",
+                target.grid.title,
+                target.grid.uri()
+            ),
+        )
+    };
+    let (a, b) = (survey.inline_step, survey.crossline_step);
+    let det = a[0] * b[1] - a[1] * b[0];
+    if !(det.is_finite() && det != 0.0) {
+        return Err(refuse("its two axes are parallel".to_string()));
+    }
+    // A displacement in the grid's own axes: how many steps along the slowest
+    // one, then along the fastest.
+    let in_steps = |v: [f64; 2]| {
+        [
+            (v[0] * b[1] - v[1] * b[0]) / det,
+            (a[0] * v[1] - a[1] * v[0]) / det,
+        ]
+    };
+    let first = in_steps([
+        horizon.origin[0] - survey.origin[0],
+        horizon.origin[1] - survey.origin[1],
+    ]);
+    let along_inline = in_steps(horizon.inline_step);
+    let along_crossline = in_steps(horizon.crossline_step);
+    let start = [first[0].round() as i64, first[1].round() as i64];
+    let step = [along_inline[0].round() as i64, along_crossline[1].round() as i64];
+    if step[0] < 1 || step[1] < 1 {
+        return Err(refuse(format!(
+            "its inline step is ({:.3}, {:.3}) and its crossline step ({:.3}, {:.3}) grid steps along the grid's slowest and fastest axes: each must run along one axis, forward, by one step or more",
+            along_inline[0], along_inline[1], along_crossline[0], along_crossline[1]
+        )));
+    }
+    let (nj, ni) = (horizon.inline.count as i64, horizon.crossline.count as i64);
+    let last = [start[0] + (nj - 1) * step[0], start[1] + (ni - 1) * step[1]];
+    let (grid_nj, grid_ni) = (survey.inline.count as i64, survey.crossline.count as i64);
+    if start[0] < 0 || start[1] < 0 || last[0] >= grid_nj || last[1] >= grid_ni {
+        return Err(refuse(format!(
+            "its nodes run from node ({}, {}) to node ({}, {}) of the grid (slowest axis, fastest axis), and the grid has {grid_nj} x {grid_ni} nodes",
+            start[0], start[1], last[0], last[1]
+        )));
+    }
+    let mut worst = (0.0_f64, 0i64, 0i64);
+    for (j, i) in [(0, 0), (nj - 1, 0), (0, ni - 1), (nj - 1, ni - 1)] {
+        let want = horizon.position(j as usize, i as usize);
+        let at = survey.position(
+            (start[0] + j * step[0]) as usize,
+            (start[1] + i * step[1]) as usize,
+        );
+        let distance = (want[0] - at[0]).hypot(want[1] - at[1]);
+        if distance > worst.0 {
+            worst = (distance, j, i);
+        }
+    }
+    if worst.0 > tolerance {
+        return Err(refuse(format!(
+            "at its node (inline rank {}, crossline rank {}) the horizon and the grid are {:.3} apart, and the tolerance is {tolerance}",
+            worst.1, worst.2, worst.0
+        )));
+    }
+    Ok(Placement {
+        start: [start[0] as usize, start[1] as usize],
+        step: [step[0] as usize, step[1] as usize],
+        extent: [survey.inline.count, survey.crossline.count],
     })
 }
