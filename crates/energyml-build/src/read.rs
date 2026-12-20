@@ -226,7 +226,15 @@ pub fn pieces_of_object_in(
                     .map(|code| code as i64),
                 crs,
                 interpretation,
-                vertical_uom: built.crs.as_ref().and_then(|crs| crs.vertical_uom.clone()),
+                // **The unit of the axis**, never the datum's: on a time
+                // system `Crs::vertical_uom` holds the length of the vertical
+                // reference and the axis counts in `time_uom` (an eml 2.3
+                // compound in time over a `VerticalCrs` in metres reads `ms`
+                // here, not `m`). `vertical_axis_uom` is the one door.
+                vertical_uom: built
+                    .crs
+                    .as_ref()
+                    .and_then(|crs| crs.vertical_axis_uom().map(str::to_string)),
                 vertical_crs,
                 vertical_up,
                 placement: if placed { None } else { built.crs.clone() },
@@ -493,7 +501,8 @@ fn known_of_object_but_whole(store: &EpcStore, key: &str, reach: Reach) -> Resul
             crs: reference.clone(),
             crs_epsg: crs.projected.epsg().map(|code| code as i64),
             vertical_epsg: crs.vertical.epsg().map(|code| code as i64),
-            vertical_uom: crs.vertical_uom.clone(),
+            // The axis unit, as above: a time axis counts in its time unit.
+            vertical_uom: crs.vertical_axis_uom().map(str::to_string),
             vertical_up: Some(matches!(
                 crs.vertical_direction,
                 energyml_domain::crs::VerticalDirection::Up
@@ -1202,6 +1211,9 @@ pub struct StoredView {
     pub recipe: String,
     /// The uris of its `input` parameters, as the activity names them.
     pub inputs: Vec<String>,
+    /// The uri of the coordinate system the activity records, when it records one
+    /// (see [`activity_crs`]).
+    pub crs: Option<String>,
     /// The parts of its drawings (`svgPart`, `pngPart`, `drawingPart`), in that order.
     pub drawings: Vec<String>,
 }
@@ -1214,40 +1226,41 @@ pub fn stored_views(store: &EpcStore, recipe: &str) -> Vec<StoredView> {
     let mut out = Vec::new();
     for (uri, json) in activities_of(store, recipe) {
         let parameters = parameters_of(&json);
+        // The frame has its own title; an older activity filed it under
+        // `input`, which is then not one of the objects worked on.
+        let frame = activity_crs(&parameters);
+        let uri_of = |reference: &serde_json::Value| -> Option<String> {
+            let uuid = text_of(field_of(reference, "Uuid"))?;
+            let declared = reference_qualified_type(reference);
+            let version = text_of(field_of(reference, "ObjectVersion"))
+                .or_else(|| text_of(field_of(reference, "VersionString")))
+                .map(|one| one.trim().to_string())
+                .filter(|one| !one.is_empty());
+            // The package's own address when it holds the object, the
+            // reference's own otherwise: an input is named, never dropped.
+            store
+                .resolve_reference(&uuid, declared.as_deref(), version.as_deref())
+                .ok()
+                .map(|one| one.uri.clone())
+                .or_else(|| {
+                    declared.map(|qualified| {
+                        energyml_core::identifiers::EtpUri::object_versioned(
+                            None,
+                            &qualified,
+                            &uuid.to_ascii_lowercase(),
+                            version.as_deref(),
+                        )
+                    })
+                })
+        };
         let inputs = parameters
             .iter()
             .filter(|p| text_of(field_of(p, "Title")).is_some_and(|t| t == "input"))
-            .filter_map(|p| {
-                let reference = field_of(p, "DataObject")?;
-                let uuid = text_of(field_of(&reference, "Uuid"))?;
-                let declared = text_of(field_of(&reference, "QualifiedType")).or_else(|| {
-                    let content = text_of(field_of(&reference, "ContentType"))?;
-                    energyml_core::identity::ObjectId::from_content_type(&content, &uuid)
-                        .ok()
-                        .map(|id| id.qualified_type())
-                });
-                let version = text_of(field_of(&reference, "ObjectVersion"))
-                    .or_else(|| text_of(field_of(&reference, "VersionString")))
-                    .map(|one| one.trim().to_string())
-                    .filter(|one| !one.is_empty());
-                // The package's own address when it holds the object, the
-                // reference's own otherwise: an input is named, never dropped.
-                store
-                    .resolve_reference(&uuid, declared.as_deref(), version.as_deref())
-                    .ok()
-                    .map(|one| one.uri.clone())
-                    .or_else(|| {
-                        declared.map(|qualified| {
-                            energyml_core::identifiers::EtpUri::object_versioned(
-                                None,
-                                &qualified,
-                                &uuid.to_ascii_lowercase(),
-                                version.as_deref(),
-                            )
-                        })
-                    })
-            })
+            .filter_map(|p| field_of(p, "DataObject"))
+            .filter(|reference| !is_crs_reference(reference))
+            .filter_map(|reference| uri_of(&reference))
             .collect();
+        let crs = frame.as_ref().and_then(&uri_of);
         let mut drawings = parts_named(&parameters, "svgPart");
         drawings.extend(parts_named(&parameters, "pngPart"));
         drawings.extend(parts_named(&parameters, "drawingPart"));
@@ -1256,6 +1269,7 @@ pub fn stored_views(store: &EpcStore, recipe: &str) -> Vec<StoredView> {
             title: title_of_activity(&json),
             recipe: recipe.to_string(),
             inputs,
+            crs,
             drawings,
         });
     }
@@ -1292,6 +1306,42 @@ fn activities_of(store: &EpcStore, recipe: &str) -> Vec<(String, serde_json::Val
         }
     }
     out
+}
+
+/// The qualified type a data object reference declares: its `QualifiedType`, or
+/// the one its `ContentType` spells.
+fn reference_qualified_type(reference: &serde_json::Value) -> Option<String> {
+    text_of(field_of(reference, "QualifiedType")).or_else(|| {
+        let uuid = text_of(field_of(reference, "Uuid"))?;
+        let content = text_of(field_of(reference, "ContentType"))?;
+        energyml_core::identity::ObjectId::from_content_type(&content, &uuid)
+            .ok()
+            .map(|id| id.qualified_type())
+    })
+}
+
+/// Whether the reference names a coordinate system, **by the type it declares**
+/// (never by its position among the parameters).
+fn is_crs_reference(reference: &serde_json::Value) -> bool {
+    reference_qualified_type(reference).is_some_and(|qualified| crate::crs::frame_kind(&qualified).is_ok())
+}
+
+/// **The coordinate system an activity records**, as its data object reference:
+/// the parameter titled `crs` (what every operation writes now, and what the
+/// activity templates declare), else - for a package written before that - the
+/// `input` parameter that designates a coordinate system, recognised by the type
+/// of the object it names. The single place a reader asks the question, so that
+/// a package of either age answers the same way.
+pub fn activity_crs(parameters: &[serde_json::Value]) -> Option<serde_json::Value> {
+    let titled = |wanted: &'static str| {
+        parameters
+            .iter()
+            .filter(move |p| text_of(field_of(p, "Title")).is_some_and(|t| t == wanted))
+            .filter_map(|p| field_of(p, "DataObject"))
+    };
+    titled("crs")
+        .next()
+        .or_else(|| titled("input").find(is_crs_reference))
 }
 
 /// A field of a JSON object, by name without case.

@@ -15,6 +15,13 @@
 //! table of marching squares exists to disambiguate a *quad*, which a triangle
 //! cannot be.
 //!
+//! **A 2D grid is contoured through the same pass.** Its cells are cut first
+//! by [`crate::grid_cells`] - each complete cell into two triangles on one
+//! diagonal, a cell touching a node without a value skipped whole - and the
+//! triangles come here. The saddle marching squares has to disambiguate is
+//! then decided by that diagonal, once, for the triangulation of a grid and
+//! its contour alike: see that module.
+//!
 //! The segments come back **unordered and unjoined**, and [`chain`] joins them
 //! when a caller needs lines rather than pieces - which is what promoting a
 //! contour to a `PolylineSetRepresentation` needs, and what makes a drawing
@@ -99,7 +106,10 @@ pub struct Contour {
 /// `count` is a number of intervals, so `levels(0.0, 100.0, 4)` spaces them
 /// 25 apart. What comes back is every multiple of that spacing lying inside
 /// `[min, max]` - which is not necessarily `count` values, and deliberately
-/// so.
+/// so: `count` of them, or `count + 1` when both ends of the range fall on a
+/// multiple. The spacing is the range divided by `count`, hence rarely a round
+/// number: a caller who wants round levels gives the spacing itself, to
+/// [`levels_spaced`].
 ///
 /// # Why zero
 ///
@@ -158,6 +168,22 @@ pub fn levels_spaced(min: f64, max: f64, spacing: f64) -> Result<Vec<f64>, Error
     let first = (min / spacing).ceil() as i64;
     let last = (max / spacing).floor() as i64;
     Ok((first..=last).map(|step| step as f64 * spacing).collect())
+}
+
+/// The same, counted from `start` rather than from zero: every
+/// `start + k * spacing` inside `[min, max]`.
+///
+/// What a person asks when the round numbers are not the multiples of the
+/// spacing - every 10 ms, through 2 365 ms. It is [`levels_spaced`] on the range
+/// moved by `start`, moved back: one counting of the steps, so the same refusals
+/// and the same exact multiples. A `start` of zero gives what
+/// [`levels_spaced`] gives.
+pub fn levels_spaced_from(min: f64, max: f64, spacing: f64, start: f64) -> Result<Vec<f64>, Error> {
+    if !start.is_finite() {
+        return Err(Error::BadLevel { given: start });
+    }
+    let moved = levels_spaced(min - start, max - start, spacing)?;
+    Ok(moved.into_iter().map(|level| level + start).collect())
 }
 
 /// The contour of one level over a triangulated surface.
@@ -470,6 +496,38 @@ mod tests {
         for (at, one) in made.iter().enumerate() {
             assert_eq!(*one, at as f64 * 0.1, "level {at} drifted");
         }
+    }
+
+    /// A spacing given is the spacing used: the round numbers inside the range,
+    /// counted from zero or from the start given. The range is that of a time
+    /// horizon (2 357.18 to 2 512.95 ms), on which a count of 10 gives a step of
+    /// 15.577 ms and levels nobody reads off a legend.
+    ///
+    /// Break it: start from `min` rather than from `start`, or accumulate the
+    /// steps.
+    #[test]
+    fn a_spacing_gives_round_levels_counted_from_the_start() {
+        let every_ten = levels_spaced(2357.18, 2512.95, 10.0).expect("a spacing");
+        assert_eq!(every_ten.first(), Some(&2360.0));
+        assert_eq!(every_ten.last(), Some(&2510.0));
+        assert_eq!(every_ten.len(), 16);
+        // From zero, the start changes nothing.
+        assert_eq!(
+            levels_spaced_from(2357.18, 2512.95, 10.0, 0.0).expect("a spacing"),
+            every_ten
+        );
+        let from_five = levels_spaced_from(2357.18, 2512.95, 10.0, 5.0).expect("a spacing and a start");
+        let wanted: Vec<f64> = (0..15).map(|step| 2365.0 + 10.0 * f64::from(step)).collect();
+        assert_eq!(from_five, wanted);
+        // A start outside the range is an origin, not a bound.
+        assert_eq!(
+            levels_spaced_from(2357.18, 2512.95, 10.0, -5.0).expect("a spacing and a start"),
+            wanted
+        );
+        assert!(matches!(
+            levels_spaced_from(0.0, 1.0, 0.5, f64::NAN),
+            Err(Error::BadLevel { .. })
+        ));
     }
 
     #[test]

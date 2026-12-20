@@ -15,8 +15,8 @@ invented for the examples.
 
 | File shape | Operation | What is written |
 |---|---|---|
-| OpenWorks horizon export, one horizon (or one chosen with `record`) | `seismic-horizon` | the survey (once), the horizon feature and interpretation, the horizon as a grid on the survey, or as a point set when the samples are no lattice |
-| OpenWorks horizon exports, one or several horizons each | `seismic-horizons` | one survey per survey named, and every horizon a grid on it |
+| OpenWorks horizon export, one horizon (or one chosen with `record`) | `seismic-horizon` | the horizon feature and interpretation, and the horizon as a grid carrying its own quadrillage (no survey is written; `surveyGrid` lays it on an existing survey grid, `survey = write` writes a survey), or as a point set when the samples are no lattice |
+| OpenWorks horizon exports, one or several horizons each | `seismic-horizons` | every horizon a grid carrying its own quadrillage; with `survey = write`, one survey per survey named and every horizon a grid on it |
 | Ruled or delimited table of picks, with an OSDU column template | `well-markers` | one WITSML marker per pick, on its wellbore; a minimal well and wellbore for a well the package does not hold |
 | Fixed-column fault sticks, with a declared layout | `fault-sticks` | per fault: feature, interpretation, lofted surface, sticks; one colour set for the file |
 | OpenWorks `MappingPolygon` export | `fault-polygons` | one set of closed polylines per polygon type, on a horizon interpretation |
@@ -347,47 +347,128 @@ plan says so.
 
 ## What is written
 
-### A survey and its horizons
+### A horizon and, when asked, its survey
+
+By default **no survey is written**: the horizon's grid carries its own
+quadrillage.
 
 ```mermaid
 graph TD
-  survey["SeismicLatticeFeature\n(the survey, inline and crossline)"]
-  surveyi["GenericFeatureInterpretation"]
-  grid["Grid2dRepresentation\n(survey nodes, x and y)"]
   crs["frame (LocalEngineeringCompoundCrs)"]
   hf["BoundaryFeature (horizon)"]
   hi["HorizonInterpretation (+ domain)"]
-  hg["Grid2dRepresentation\n(only the z values)"]
+  hg["Grid2dRepresentation\n(Point3dZValueArray:\nPoint3dLatticeArray + z values)"]
   h5[("HDF5 data file")]
-  surveyi --> survey
-  grid --> surveyi
-  grid --> crs
   hi --> hf
   hg --> hi
-  hg -.borrows x, y.-> grid
+  hg --> crs
   hg --> h5
 ```
 
+Two options change where the horizon's x and y come from:
+
+```mermaid
+graph TD
+  existing["Grid2dRepresentation\n(an existing survey grid,\ndesignated as surveyGrid)"]
+  survey["SeismicLatticeFeature\n(survey = write)"]
+  surveyi["GenericFeatureInterpretation\n(survey = write)"]
+  sgrid["Grid2dRepresentation\n(survey = write: survey nodes, x and y)"]
+  hg["Grid2dRepresentation\n(horizon: only the z values)"]
+  surveyi --> survey
+  sgrid --> surveyi
+  hg -.borrows x, y.-> existing
+  hg -.borrows x, y.-> sgrid
+```
+
 - `seismic-horizon` measures the samples: when they lie on one regular lattice,
-  the survey is written once and the horizon is a grid on its nodes, storing z
-  only. A node no sample reached is a hole, written as NaN (`holes`). When the
-  samples are **no lattice** (a survey that bends, an edited coordinate, a
-  scatter), no grid is written: the samples become a `PointSetRepresentation`
-  and the plan says why (`not-a-lattice`). A grid would place nodes where the
-  file never said.
-- `seismic-horizons` writes **one survey per survey named** (`surveyName`, or
+  the horizon is a grid whose `Point3dZValueArray` states the lattice itself (a
+  `Point3dLatticeArray` as `SupportingGeometry`: origin, one direction and
+  spacing per axis, inline first, `Count` = nodes - 1) and stores z. No other
+  object is written: the survey is somebody else's object, and a survey made
+  up here would be a second, false copy of it. A node no sample reached is a
+  hole, written as NaN (`holes`). When the samples are **no lattice** (a survey
+  that bends, an edited coordinate, a scatter), no grid is written: the
+  samples become a `PointSetRepresentation` and the plan says why
+  (`not-a-lattice`). A grid would place nodes where the file never said.
+- **`surveyGrid`: lay the horizon on a survey that exists.** The input
+  designates an object of the package, the survey's `Grid2dRepresentation`
+  (its points a `Point3dLatticeArray`, alone or under a `Point3dZValueArray`),
+  by its identity. The horizon names it with a
+  `Point3dFromRepresentationLatticeArray`, takes its frame, creates nothing, and
+  the grid is recorded as an `input` of the Activity (`survey-designated`), its
+  frame as `crs`. The grid carries no inline and crossline numbers, so the
+  horizon is matched to it by **position**: its first node must fall on a node
+  of the grid and its two steps must run along the grid's two axes, a whole
+  number of steps at a time, and **every** node of the horizon must lie on the
+  grid's node it is laid on, to `positionTolerance`. The grid's nodes are read
+  by the same reader as any consumer of the horizon will use, for a designated
+  grid and for a survey of the package alike; a `Point3dZValueArray` lends only
+  its supporting lattice's x and y (RESQML TRG 2.2 §3.20 p. 44: its z is
+  ignored). Refused by name (`surveyGrid`): an object that is not in the
+  package or was not read, that is not a `Grid2dRepresentation`, a RESQML 2.0.1
+  grid (translate the package first), whose points are not a point lattice or
+  not one regular lattice, whose lattice does not put the horizon's nodes where
+  the horizon has them, or that is too small for the horizon. A `crs` other
+  than the grid's frame is refused on `crs`, and a `sourceEpsg` other than the
+  EPSG code of the grid frame's projected system on `sourceEpsg`, each naming
+  both systems. Not combined with `survey = write`. Samples that are no lattice
+  are written as a point set, laid on no grid, and the plan says so
+  (`survey-grid-unused`). On the command line the grid is an object of the
+  package given to the slot by name:
+
+  ```sh
+  energyml create seismic-horizon --from file=horizon-a.dat \
+      --from surveyGrid=model.epc#<grid uuid> --set zUom=ms \
+      --into model.epc --out model+horizon.epc
+  ```
+
+  **On part of a grid**, the selection (`NodeIndicesOnSupportingRepresentation`,
+  an `IntegerLatticeArray`) counts in the grid's own extents: `StartValue` is
+  the grid's node of the horizon's first node, `jStart * ni + iStart` with `ni`
+  the grid's fastest count, and each `Offset` is the step along one axis of the
+  grid. Common TRG 2.3 §6.42 p. 128 linearises the array as
+  `startValue + n_i * offset(n) + (n-1)_i * count(n) * offset(n-1) + ...`, the
+  counts being those of the index space the start is linearised in, the
+  grid's; the reader reads it so (`energyml_geometry::derived`), and a horizon
+  laid on part of a grid at a step of 2 reads back node by node.
+- **`survey = write`: the survey written, as the operation did by default.**
+  The values of `survey` are `none` (the default) and `write`. With `write`,
+  `seismic-horizon` writes a `SeismicLatticeFeature` (with the inline and
+  crossline numbers), its `GenericFeatureInterpretation` and a survey grid
+  (z = 0 in the frame), and lays the horizon on that grid. `surveyTitle` names
+  that survey and **has no effect without `survey = write`** (said:
+  `survey-title-unused`).
+- `seismic-horizons` follows the same rule: by default each horizon carries
+  its own quadrillage; `surveyGrid` lays all of them on one existing grid; with
+  `survey = write` it writes **one survey per survey named** (`surveyName`, or
   `surveyTitle` for the one survey of the files) and lays every horizon on it.
   The survey grid is the union of the horizons' index boxes. Horizons of one
   survey must agree on what the indices mean (the same x, y to
   `positionTolerance`); otherwise the run is refused, naming both horizons and
   the distance. Two surveys that number their lines alike are two names, never
   merged. A horizon that is no lattice, two domains or units in one run, two
-  source systems, or a horizon with no name are refused.
-- **A survey of the package is reused** when it is titled like the survey
-  (taken from `--into`, or the `existing` input) and maps the indices as the
-  horizons do: no survey object is written, the horizons are laid on its grid
-  and its frame (`survey-reused`, `frame-from-survey`). A horizon that runs
-  outside that grid is refused: an object of the package is never modified.
+  source systems, or a horizon with no name are refused. A survey name is
+  needed only with `survey = write`.
+- **With `survey = write`, a survey of the package is reused** when it is
+  titled like the survey (taken from `--into`, or the `existing` input) and
+  maps the indices as the horizons do: no survey object is written, the
+  horizons are laid on its grid and its frame (`survey-reused`,
+  `frame-from-survey`). A horizon that runs outside that grid is refused: an
+  object of the package is never modified. The `existing` input is read only
+  with `survey = write`; to lay a horizon on a survey of the package without
+  matching by title, designate its grid with `surveyGrid`.
+
+**What changes for a package already written.** The uuid of a horizon's grid does
+not change, but its content does: the same run on a package written before
+(with the survey) replaces the grid, which then carries its own lattice, and
+the `SeismicLatticeFeature`, its `GenericFeatureInterpretation` and the survey
+grid the older run wrote stay in the package, referenced by nothing: they are
+orphans, to remove by hand (or by a new version of the package). The Activity of
+the new run lists no `survey`, `survey-interpretation` or `survey-grid`
+output. A run that wants the previous result exactly asks for `survey = write`.
+The inline and crossline numbers lived on the `SeismicLatticeFeature`: without
+it, the horizon's grid no longer carries them (the schema's
+`SeismicCoordinates`, one value per node, could, and is not written).
 
 ### Markers and wells
 
@@ -474,9 +555,12 @@ about.
 | `preamble-set-aside` | seismic | a stray line stood before the comment block and was set aside |
 | `records-set-aside` | `seismic-horizon` | the export holds other horizons, not written by this run |
 | `record-repeated` | seismic | a horizon read twice, row for row the same, is written once |
-| `survey-title-derived` | `seismic-horizon` | no survey name was given or stated, so the survey takes the horizon's title |
+| `survey-title-derived` | `seismic-horizon` | with `survey = write`: no survey name was given or stated, so the survey takes the horizon's title |
+| `survey-title-unused` | seismic | `surveyTitle` was given without `survey = write`: it has no effect |
+| `survey-designated` | seismic | the horizon is laid on the grid the caller designated (`surveyGrid`); nothing of a survey is written |
+| `survey-grid-unused` | `seismic-horizon` | `surveyGrid` was given but the samples are no lattice: no grid is laid on |
 | `survey-reused` | seismic | a survey of the package was reused; no survey object is written |
-| `frame-from-survey` | seismic | the horizon takes the frame of the reused survey |
+| `frame-from-survey` | seismic | the horizon takes the frame of the reused survey or of the designated grid; a `sourceEpsg` given agrees with it, or could not be compared, and creates nothing |
 | `holes` | seismic | nodes with no height are written as NaN |
 | `not-a-lattice` | `seismic-horizon` | the samples are no lattice and are written as a point set |
 | `lattice-not-orthogonal` | seismic | the axes are not orthogonal, so `AllDimensionsAreOrthogonal` is not written |
@@ -528,7 +612,7 @@ energyml create seismic-horizon --from file=horizon-a.dat \
 energyml create seismic-horizon --from file=horizon-a.dat \
     --set sourceEpsg=23031 --set zUom=ms --set record=TOP-A --out horizon.epc
 
-# several exports at once, one survey per survey
+# several exports at once (add `--set survey=write` for one survey per survey)
 energyml create seismic-horizons --from files=top-a.dat --from files=top-b.dat \
     --set sourceEpsg=23031 --set zUom=ms --out horizons.epc
 

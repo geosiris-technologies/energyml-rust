@@ -154,19 +154,27 @@ fn an_isosurface_is_promoted_with_its_recipe() {
     };
     assert_eq!(text("spacing").as_deref(), Some("log10"));
     assert_eq!(text("method").as_deref(), Some("marching-tetrahedra"));
-    let inputs: Vec<&str> = plan
-        .activity
-        .parameters
-        .iter()
-        .filter_map(|p| match p {
-            Parameter::Object { title, reference } if title == "input" => reference["Uuid"].as_str(),
-            _ => None,
-        })
-        .collect();
+    let objects = |name: &str| -> Vec<&str> {
+        plan.activity
+            .parameters
+            .iter()
+            .filter_map(|p| match p {
+                Parameter::Object { title, reference } if title == name => reference["Uuid"].as_str(),
+                _ => None,
+            })
+            .collect()
+    };
+    // The frame is traced under `crs`, once, never as an input: `input` is
+    // what the operation worked on (the cube and the support).
     assert_eq!(
-        inputs,
-        vec!["aaaaaaaa-0000-4000-8000-0000000000c5", CUBE, SUPPORT],
-        "the CRS (recorded by the triangles writer, as for every surface), then the cube and the support"
+        objects("input"),
+        vec![CUBE, SUPPORT],
+        "the cube, then the support"
+    );
+    assert_eq!(
+        objects("crs"),
+        vec!["aaaaaaaa-0000-4000-8000-0000000000c5"],
+        "the CRS, recorded by the triangles writer as for every surface, once"
     );
     assert!(plan.says.iter().any(|note| note.key == "promoted"));
 }

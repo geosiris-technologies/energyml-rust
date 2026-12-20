@@ -345,6 +345,29 @@ pub(crate) fn suggested_title(pieces: &Pieces) -> Option<String> {
     })
 }
 
+/// **What names the first shape of the bag**: the title of the object behind it
+/// (its `X (object)` companion), else its name in the bag - what `Shape::title`
+/// says of a bound shape, read before binding.
+///
+/// [`suggested_title`] answers the first piece's *name* for a shape, which for
+/// a shape read from the package is the slot it came in by (`shape`, `grid`):
+/// a contour of a horizon was suggested the title `shape`. An operation whose
+/// written object stands for one surface builds its title from this instead;
+/// the others keep `suggested_title` as it is.
+pub(crate) fn shape_title(pieces: &Pieces) -> Option<String> {
+    crate::declare::paired(pieces)
+        .into_iter()
+        .find(|piece| matches!(piece.source, Source::Shape { .. }))
+        .map(|piece| {
+            piece
+                .known
+                .and_then(|known| known.reference.as_ref())
+                .map(|reference| reference.title.clone())
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| piece.name.to_string())
+        })
+}
+
 /// The frame, from the typed block - chosen in the package or created here.
 ///
 /// `known` is what the inputs knew of their objects: it resolves a `crs`
@@ -444,8 +467,12 @@ pub fn frame_in(
             })
             .find_map(|known| known.vertical_crs.as_ref().map(|r| r.dor()));
         return Ok(Frame {
+            // Recorded under the slot's own name: `input` is the object an
+            // operation worked on, never the system its coordinates are in.
+            // `record_choices` leaves a title already taken as it is, so the
+            // activity holds the frame once.
             parameters: vec![Parameter::Object {
-                title: "input".to_string(),
+                title: "crs".to_string(),
                 reference: crs.clone(),
             }],
             crs,

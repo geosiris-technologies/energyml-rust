@@ -8,10 +8,16 @@
 //! really are a function of the two indices. That is **measured**
 //! (`energyml_analysis::seismic_lattice::fit`), never assumed:
 //!
-//! - the samples lie on one regular lattice: the survey is written once (a
-//!   `SeismicLatticeFeature`, its interpretation and a `Grid2dRepresentation`
-//!   over its nodes) and the horizon is a `Grid2dRepresentation` on the survey's
-//!   nodes, which stores only the z values;
+//! - the samples lie on one regular lattice: the horizon is a
+//!   `Grid2dRepresentation` whose `Point3dZValueArray` states the quadrillage
+//!   itself (a `Point3dLatticeArray` as `SupportingGeometry`, RESQML 2.2
+//!   `Geometry.xsd`) and stores the z values. **No survey is invented**: the
+//!   survey is somebody else's object. Two options change where x, y come from:
+//!   `surveyGrid` designates a survey grid of the package (the horizon is laid
+//!   on it by a `Point3dFromRepresentationLatticeArray`, nothing is created and
+//!   the grid is recorded as an input of the activity), and `survey = write`
+//!   writes a survey (a `SeismicLatticeFeature`, its interpretation and a
+//!   `Grid2dRepresentation` over its nodes) as this operation did by default;
 //! - they do not (a survey that bends, an edited coordinate, two surveys in one
 //!   file, a scatter): **no grid is written**. The samples become a
 //!   `PointSetRepresentation` and the plan says why (`not-a-lattice`). A grid
@@ -94,6 +100,19 @@ impl From<DomainChoice> for Domain {
     }
 }
 
+/// What a run does about a survey, as a closed list of words (`survey`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Choice)]
+pub enum SurveyChoice {
+    /// **The default**: no survey is written. A grid carries its own
+    /// quadrillage, or is laid on the grid `surveyGrid` designates.
+    #[choice(name = "none")]
+    Absent,
+    /// Write a survey (a `SeismicLatticeFeature`, its generic interpretation and
+    /// a survey grid) and lay the horizon on that grid - the behaviour
+    /// before the default changed.
+    Write,
+}
+
 /// What `seismic-horizon` is told.
 #[derive(Debug, Params)]
 pub struct SeismicHorizonParams {
@@ -110,7 +129,10 @@ pub struct SeismicHorizonParams {
     pub z_uom: Option<String>,
     /// whether z is a travel time or a depth; left out, the export's `dataDomain` (or its `horizonAttribute`, TIME or DEPTH)
     pub domain: Option<DomainChoice>,
-    /// the title of the survey the horizon is picked on; left out, the export's `surveyName`
+    /// whether a survey is written: `none` (the default) writes none, and the horizon's grid carries its own quadrillage (or is laid on `surveyGrid`); `write` writes a survey (feature, interpretation, grid) and lays the horizon on it
+    #[param(default = SurveyChoice::Absent, optional)]
+    pub survey: SurveyChoice,
+    /// only with `survey` = `write`: the title of the survey written, or looked for in the package; left out, the export's `surveyName`. It has no effect otherwise
     pub survey_title: Option<String>,
     /// with an export holding several horizons, the `horizonName` of the one to write; refused when the export holds one under another name
     pub record: Option<String>,
@@ -129,7 +151,10 @@ pub struct SeismicHorizonInputs {
     pub file: Document,
     /// the OSDU column template of the file (a ColumnBasedTableTemplate or a File.TabularData, as JSON) - it says which column is x, y and z, in which unit, and how the table is read; name it `template=`
     pub template: Option<Document>,
-    /// the seismic lattice features, their generic interpretations and the grids of the package: a survey of the survey's title found here, whose grid maps the indices to x, y as the samples do, is reused - the horizon is laid on its grid and no survey is written; a horizon that runs outside that grid is refused
+    /// an existing survey, designated as an object: its 2D grid (a Grid2dRepresentation laid out as a point lattice). The horizon is laid on it by a Point3dFromRepresentationLatticeArray, nothing is created, and the object is recorded as an input of the activity. Refused when the object is not a grid with a lattice, or when the horizon's nodes do not fall on its nodes (to `positionTolerance`). Not with `survey` = `write`
+    #[input(types = "resqml22.Grid2dRepresentation")]
+    pub survey_grid: Option<ObjectIn>,
+    /// only with `survey` = `write`: the seismic lattice features, their generic interpretations and the grids of the package; a survey of the survey's title found here, whose grid maps the indices to x, y as the samples do, is reused - the horizon is laid on its grid and no survey is written; a horizon that runs outside that grid is refused
     #[input(
         types = "resqml22.SeismicLatticeFeature, resqml22.GenericFeatureInterpretation, resqml22.Grid2dRepresentation",
         every
@@ -194,7 +219,7 @@ impl Operation for SeismicHorizon {
     fn about(&self) -> About {
         About {
             name: "seismic-horizon",
-            describe: "a seismic horizon from an export of inline, crossline, x, y, z rows: a grid on the survey's lattice when the rows are measured to be one, a point set when they are not",
+            describe: "a seismic horizon from an export of inline, crossline, x, y, z rows: a grid carrying its own quadrillage when the rows are measured to be a lattice (no survey is written; `surveyGrid` lays it on an existing survey grid, `survey = write` writes a survey), a point set when they are not",
             category: Category::Create,
             makes: &[
                 "resqml22.Grid2dRepresentation",
@@ -218,9 +243,9 @@ impl Operation for SeismicHorizon {
         if let Some(name) = read.value("horizonName").map(str::trim).filter(|n| !n.is_empty()) {
             slots.set("title", json!(name));
         }
-        if let Some(name) = read.value("surveyName").map(str::trim).filter(|n| !n.is_empty()) {
-            slots.set("surveyTitle", json!(name));
-        }
+        // `surveyTitle` is not proposed: it has an effect only with `survey` =
+        // `write`, and a form would otherwise always send a setting that is
+        // then ignored.
         suggest_frame(bag, slots, &read);
     }
 
@@ -286,6 +311,26 @@ impl Operation for SeismicHorizon {
             &mut says,
         )?;
 
+        // What a run does about a survey: none by default.
+        let write = params.survey == SurveyChoice::Write;
+        if write && inputs.survey_grid.is_some() {
+            return Err(Refusal::on(
+                seismic_writer::GRID_SLOT,
+                "`surveyGrid` designates a survey that exists, and `survey` = `write` writes one: a horizon is laid on one or the other - leave `survey` out, or leave `surveyGrid` out",
+            ));
+        }
+        if !write
+            && params
+                .survey_title
+                .as_deref()
+                .is_some_and(|stated| !stated.trim().is_empty())
+        {
+            says.push(Note {
+                key: "survey-title-unused",
+                detail: "`surveyTitle` is given and `survey` is `none`: no survey is written or looked for, so the title has no effect (it names the survey only with `survey` = `write`)".to_string(),
+            });
+        }
+
         // Naming. A survey is named by what it is, not by the horizon.
         let title = params.naming.title();
         let seed = cx.seed(&title);
@@ -303,12 +348,14 @@ impl Operation for SeismicHorizon {
             (Some(stated), _) => stated.to_string(),
             (None, Some(named)) => named.to_string(),
             (None, None) => {
-                says.push(Note {
-                    key: "survey-title-derived",
-                    detail: format!(
-                        "neither `surveyTitle` nor a `surveyName` in the export names the survey: it is titled `{title}`, like the horizon"
-                    ),
-                });
+                if write {
+                    says.push(Note {
+                        key: "survey-title-derived",
+                        detail: format!(
+                            "neither `surveyTitle` nor a `surveyName` in the export names the survey: it is titled `{title}`, like the horizon"
+                        ),
+                    });
+                }
                 title.clone()
             }
         };
@@ -338,9 +385,26 @@ impl Operation for SeismicHorizon {
         // samples agree with it: the horizon is laid on its grid, in its frame,
         // and nothing of the survey is written. Samples that are no lattice
         // have no survey to compare.
+        // That reuse is looked for only with `survey` = `write`.
+        // On a grid of the package the frame is the grid's, and it is decided
+        // **before** the horizon is measured against the grid: samples given
+        // in another system are refused naming both systems, not by a distance
+        // measured between numbers of two frames.
+        let mut grid_frame = None;
         let reuse = match &measured {
-            Ok(lattice) => match seismic_writer::existing_survey(&survey_title, &inputs.existing)? {
+            Ok(lattice) if write => match seismic_writer::existing_survey(
+                &survey_title,
+                &inputs.existing,
+                params.position_tolerance,
+            )? {
                 Some(existing) => {
+                    grid_frame = Some(seismic_writer::reused_frame(
+                        &existing.feature.title,
+                        &existing.crs,
+                        &params.frame,
+                        &known,
+                        &mut says,
+                    )?);
                     let placement = seismic_writer::laid_on(
                         &existing,
                         lattice,
@@ -351,11 +415,43 @@ impl Operation for SeismicHorizon {
                 }
                 None => None,
             },
-            Err(_) => None,
+            _ => None,
         };
-        let frame = match &reuse {
-            Some((existing, _)) => {
-                let frame = seismic_writer::reused_frame(existing, &params.frame, &mut says)?;
+        // A survey grid designated by the caller: the horizon is laid on it
+        // when the samples are a lattice that falls on its nodes. Samples that
+        // are no lattice have no grid to be matched, and a note says the
+        // designation was not used.
+        let designated = match (&measured, inputs.survey_grid.as_ref()) {
+            (Ok(lattice), Some(one)) => {
+                let target = seismic_writer::designated_grid(one, params.position_tolerance)?;
+                grid_frame = Some(seismic_writer::reused_frame(
+                    &target.grid.title,
+                    &target.crs,
+                    &params.frame,
+                    &known,
+                    &mut says,
+                )?);
+                let placement = seismic_writer::laid_on_grid(
+                    &target,
+                    lattice,
+                    &format!("the horizon `{title}`"),
+                    params.position_tolerance,
+                )?;
+                Some((target, placement))
+            }
+            (Err(_), Some(_)) => {
+                says.push(Note {
+                    key: "survey-grid-unused",
+                    detail: "`surveyGrid` is designated, but the samples are no lattice: they are written as a point set, which is laid on no grid".to_string(),
+                });
+                None
+            }
+            _ => None,
+        };
+        // The grid's frame (a designated grid's, else a survey's of the
+        // package), or one of the run's own.
+        let frame = match grid_frame {
+            Some(frame) => {
                 check_named_axis(&known, &frame.crs, domain, &unit, &mut says)?;
                 frame
             }
@@ -380,43 +476,70 @@ impl Operation for SeismicHorizon {
 
         match measured {
             Ok(lattice) => {
-                // The survey: the package's own when one was reused, else
-                // written from what was measured.
-                let (grid, survey_objects, survey_says) = match &reuse {
-                    Some((existing, _)) => {
-                        says.push(Note {
-                            key: "survey-reused",
-                            detail: format!(
-                                "the survey `{}` of the package is reused: the horizon is laid on its grid `{}` and no survey object is written",
-                                existing.feature.title, existing.grid.title
-                            ),
-                        });
-                        (existing.grid.dor(), Vec::new(), Vec::new())
-                    }
-                    None => {
-                        let survey_seed = survey_seed(&survey_title, &frame.crs, &lattice);
-                        let survey = seismic_writer::survey(
-                            &survey_title,
-                            &lattice,
-                            &frame.crs,
-                            &survey_seed,
-                            cx,
-                            &mut rank,
-                        )?;
-                        (survey.grid, survey.objects, survey.says)
-                    }
-                };
-                let on = reuse
-                    .as_ref()
-                    .map(|(existing, placement)| seismic_writer::OnSurvey {
+                // What the horizon's x, y come from. By default its own
+                // quadrillage: no survey object, no other object referenced.
+                // A grid designated by the caller, or a survey of the package
+                // (`survey` = `write`), is named; a survey is written only
+                // with `survey` = `write`.
+                let mut survey_objects = Vec::new();
+                let mut survey_says = Vec::new();
+                let mut laid: Option<Value> = None;
+                let mut on: Option<seismic_writer::OnSurvey<'_>> = None;
+                if let Some((target, placement)) = &designated {
+                    says.push(Note {
+                        key: "survey-designated",
+                        detail: format!(
+                            "the horizon is laid on the grid `{}` the caller designated: nothing of a survey is written",
+                            target.grid.title
+                        ),
+                    });
+                    parameters.push(Parameter::Object {
+                        title: "input".to_string(),
+                        reference: target.grid.dor(),
+                    });
+                    laid = Some(target.grid.dor());
+                    on = Some(seismic_writer::OnSurvey {
+                        survey: &target.lattice,
+                        at: *placement,
+                    });
+                } else if let Some((existing, placement)) = &reuse {
+                    says.push(Note {
+                        key: "survey-reused",
+                        detail: format!(
+                            "the survey `{}` of the package is reused: the horizon is laid on its grid `{}` and no survey object is written",
+                            existing.feature.title, existing.grid.title
+                        ),
+                    });
+                    laid = Some(existing.grid.dor());
+                    on = Some(seismic_writer::OnSurvey {
                         survey: &existing.lattice,
                         at: *placement,
                     });
+                } else if write {
+                    let survey_seed = survey_seed(&survey_title, &frame.crs, &lattice);
+                    let survey = seismic_writer::survey(
+                        &survey_title,
+                        &lattice,
+                        &frame.crs,
+                        &survey_seed,
+                        cx,
+                        &mut rank,
+                    )?;
+                    laid = Some(survey.grid);
+                    survey_objects = survey.objects;
+                    survey_says = survey.says;
+                }
+                let base = match &laid {
+                    Some(grid) => seismic_writer::Support::Laid {
+                        grid,
+                        on: on.as_ref(),
+                    },
+                    None => seismic_writer::Support::Own,
+                };
                 let horizon = seismic_writer::horizon_on(
                     &title,
                     &lattice,
-                    on.as_ref(),
-                    &grid,
+                    base,
                     &frame.crs,
                     represented,
                     domain,
@@ -571,21 +694,21 @@ impl Operation for SeismicHorizon {
                 types: &["resqml22.SeismicLatticeFeature"],
                 least: 0,
                 most: Some(1),
-                describe: "the seismic survey the horizon is picked on, with its inline and crossline numbers - none when the samples are no lattice",
+                describe: "only with `survey` = `write`: the seismic survey the horizon is picked on, with its inline and crossline numbers - none by default, and none when the samples are no lattice",
             },
             Output {
                 role: "survey-interpretation",
                 types: &["resqml22.GenericFeatureInterpretation"],
                 least: 0,
                 most: Some(1),
-                describe: "the interpretation of the survey",
+                describe: "only with `survey` = `write`: the interpretation of the survey",
             },
             Output {
                 role: "survey-grid",
                 types: &["resqml22.Grid2dRepresentation"],
                 least: 0,
                 most: Some(1),
-                describe: "the survey's nodes as a grid, which the horizon borrows its x and y from",
+                describe: "only with `survey` = `write`: the survey's nodes as a grid, which the horizon borrows its x and y from",
             },
             Output {
                 role: "feature",
@@ -606,7 +729,7 @@ impl Operation for SeismicHorizon {
                 types: &["resqml22.Grid2dRepresentation", "resqml22.PointSetRepresentation"],
                 least: 1,
                 most: Some(1),
-                describe: "the horizon: a grid over the survey's nodes when the samples are measured to be a lattice, a point set when they are not",
+                describe: "the horizon: a grid carrying its own quadrillage (or laid on the survey grid designated or written) when the samples are measured to be a lattice, a point set when they are not",
             },
         ];
         out.extend(frame_outputs(false));
@@ -1646,7 +1769,8 @@ fn borrowed_name(picked: &Picked, params: &SeismicHorizonParams) -> Result<(), R
             ),
         ));
     }
-    if let Some(given) = params.survey_title.as_deref().map(str::trim)
+    if params.survey == SurveyChoice::Write
+        && let Some(given) = params.survey_title.as_deref().map(str::trim)
         && given != survey
         && picked.others.iter().any(|(_, other)| other == given)
     {

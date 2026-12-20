@@ -19,6 +19,47 @@
 //! line is a set of polylines, some of them closed, and a second
 //! writer of the same object would be a second place for the same mistakes.
 //!
+//! # A 2D grid, contoured cell by cell
+//!
+//! A `Grid2dRepresentation` is the textbook case of contour lines, and it used
+//! to be refused (*this shape has no triangle*), sending its user to
+//! `triangulate`, which would have forgotten the cells and laid triangles over
+//! the grid's holes. Its cells are now read by `support::Faces::of`
+//! (the one reading of a grid's cells) and contoured **cell by cell**, a cell
+//! that touches a node without a value **skipped whole** and counted
+//! (`cells-skipped`).
+//!
+//! **How a cell is contoured: cut in two, not marched as a square.** Each
+//! complete cell is cut into two triangles by `energyml_analysis::grid_cells`,
+//! on the same diagonal in every cell - the rule `triangulate-grid-by-cells`
+//! writes - and the triangles go through the marching triangles pass this
+//! operation already had. Marching squares was the other way: it would be a
+//! second contouring of the same field, with its own table and its own saddle
+//! rule, beside one that is tested. Cutting by the shared rule costs a little
+//! bias along the diagonal (a contour is straight across each half-cell rather
+//! than bilinear across the cell), and buys two facts: the saddle of a cell is
+//! decided once - the diagonal's two corners are joined - and **on the complete
+//! cells, a grid's contour lies exactly on the contour of its triangulation by
+//! cells**. Not along a hole: a cell of three nodes is one triangle of
+//! `triangulate-grid-by-cells`, and is skipped whole here.
+//!
+//! The same cut is applied to a mesh of **quadrilaterals** listed one by one
+//! (`Topology::Quads`), which is no grid: its cells are counted and said as
+//! quadrilaterals, not as grid cells.
+//!
+//! # The levels: a count, or a spacing
+//!
+//! `count` cuts the range into that many intervals, and every multiple of the
+//! resulting step inside the range is a level - rarely a round number, since the
+//! step is the range divided. `spacing` gives the step itself (every 10 ms), with
+//! an optional `start`, **the origin the levels are counted from**: the levels
+//! are `start + k * spacing` for every whole `k` that falls inside the range,
+//! negative `k` included, so `start` is not the first level drawn and need not
+//! lie in the range. The two are alternatives, and given together they are
+//! refused by name. Both are `energyml_analysis::isocontour`'s levels, never
+//! computed here. The activity records `spacing`, `start`, each `level`, `low`
+//! and `high` in one unit, the unit of the contoured values.
+//!
 //! # Curves, bands, or both
 //!
 //! The need: 2 checkboxes, one to know whether to create the polylines in the
@@ -48,11 +89,12 @@
 //! - Marching triangles, as implemented in `energyml-geostat` (`isocontour`).
 //!   TODO(reference): verify - marching triangles is named without a citation; add a reference once checked.
 
-use energyml_analysis::isocontour;
+use energyml_analysis::{grid_cells, isocontour};
 use energyml_domain::color::{self, Decorated, Scaling};
 use energyml_domain::provenance::Parameter;
 use energyml_eml_2_3 as eml;
 use energyml_geometry::geometry::{Geometry, Patch, Topology};
+use serde_json::json;
 use std::sync::Arc;
 
 use crate::declare::{
@@ -64,6 +106,7 @@ use crate::operation::{
 use crate::pieces::{Known, Pieces};
 
 use super::polylines::PolylinesInputs;
+use super::support::Faces;
 use super::written::Written;
 
 /// The operation.
@@ -85,9 +128,28 @@ pub struct IsocontoursParams {
     /// The frame, what is represented, the naming - for the polyline writer.
     #[param(flatten, when = "lines: true")]
     pub written: Written,
-    /// how many **intervals** to cut the range into - one level fewer than that is drawn
-    #[param(default = 10.0, optional, min = 1.0, max = 1000.0)]
+    /// how many **intervals** to cut the range into, when no `spacing` is given - every multiple of the range divided by this is a level: `count` levels, or one more when both ends of the range fall on one
+    ///
+    /// The sentence it replaces said *one level fewer than that is drawn*,
+    /// which `isocontour::levels` never did: it gives `count` levels, or
+    /// `count + 1`.
+    #[param(default = 10.0, optional, min = 1.0, max = 1000.0, without = ["spacing"])]
     pub count: f64,
+    /// the spacing of the levels, in the unit of the contoured values, instead of `count` - a positive number; every `start + k * spacing` inside the range is a level, round numbers a legend can carry
+    ///
+    /// The alternative of `count`, and declared so (`without`): given
+    /// together, the two are refused by name before the plan.
+    ///
+    /// **No bound is declared, on purpose.** The rule is *greater than zero*,
+    /// and a slot's bounds are inclusive (`Need::Number`): `min = 0.0` made the
+    /// template say `in [0, ∞]`, announcing a value the run refuses. Zero, a
+    /// negative or a non-finite spacing is refused by name on `spacing`
+    /// (`isocontour::levels_spaced_from`).
+    #[param(without = ["count"])]
+    pub spacing: Option<f64>,
+    /// with `spacing`: the origin the levels are counted from, not the first level drawn - the levels are `start + k * spacing` for every whole `k`, negative ones included, that falls inside the range, so levels below `start` are drawn too and `start` need not lie in the range; left out, zero
+    #[param(with = ["spacing"])]
+    pub start: Option<f64>,
     /// What the bands are written as.
     #[param(flatten, when = "bands: true")]
     pub banded: BandsParams,
@@ -136,41 +198,92 @@ struct Field {
     values: Vec<f64>,
     /// The values come from a field, rather than from the third coordinate.
     from_field: bool,
+    /// The cells of a grid the faces hold.
+    cells: usize,
+    /// Of those, the cells skipped whole: a corner of theirs has no value.
+    cells_skipped: usize,
+    /// What the cells are called in a message: grid cells, or quadrilaterals.
+    cell_word: &'static str,
 }
 
-fn field_of(inputs: &IsocontoursInputs) -> Option<Field> {
-    let mut points: Vec<f64> = Vec::new();
-    let mut triangles: Vec<u32> = Vec::new();
-    let mut z: Vec<f64> = Vec::new();
-    let mut base = 0u32;
-    for patch in &inputs.shape.geometry.patches {
-        let Topology::Triangles(faces) = &patch.topology else {
-            continue;
-        };
-        for point in &patch.points {
-            points.extend_from_slice(point);
-            z.push(point[2]);
-        }
-        // **Offset by the rank of the patch's first node.** A patch's indices
-        // are local to it; contouring two patches laid end to end without this
-        // offset would trace the second on the first's nodes.
-        for face in faces {
-            triangles.extend(face.iter().map(|&i| i + base));
-        }
-        base += patch.points.len() as u32;
-    }
-    if triangles.is_empty() {
-        return None;
+/// The surface's faces and the values read on them, or the refusal of a shape
+/// that has none.
+///
+/// **The faces are `Faces::of`'s**, the one reading of a shape's faces: its
+/// patches laid end to end, each one's indices moved by the nodes before it (a
+/// patch's indices are local to it, and contouring two patches without that
+/// offset would trace the second on the first's nodes), triangles as they are,
+/// and the cells of a 2D grid as quadrilaterals. A cell is contoured through
+/// its two triangles (`grid_cells::complete_cells`, the module's doc says why),
+/// and a cell touching a node without a value - no contoured value, or no
+/// location - is skipped whole.
+fn field_of(inputs: &IsocontoursInputs) -> Result<Field, Refusal> {
+    let faces = Faces::of(&inputs.shape.geometry);
+    if !faces.any() {
+        return Err(Refusal::on(
+            "shape",
+            "an iso-contour is drawn across faces - triangles, or the cells of a 2D grid - and this shape has neither: `triangulate` makes triangles from a cloud",
+        ));
     }
     let field = inputs.field.as_ref().map(|field| field.values.clone());
     let from_field = field.is_some();
-    let values = field.unwrap_or(z);
-    Some(Field {
+    let values: Vec<f64> =
+        field.unwrap_or_else(|| faces.points.as_chunks::<3>().0.iter().map(|p| p[2]).collect());
+    let nodes = faces.points.len() / 3;
+    // **A field of another length is refused for what it is**, before the
+    // cells are sorted: read node by node, a missing value would pass for a
+    // hole, and a field too short would be refused as a grid whose every cell
+    // touches a node without a value - a true message about a false cause.
+    if from_field && values.len() != nodes {
+        return Err(Refusal::on(
+            "field",
+            format!(
+                "holds {} value(s), and `{}` has {nodes} node(s): a contour reads one value per node",
+                values.len(),
+                inputs.shape.name
+            ),
+        ));
+    }
+    let cells = faces.quads.len() / 4;
+    // What the cells are, in the words a note uses: the cells of a 2D grid, or
+    // quadrilaterals listed one by one (no grid, though cut the same way).
+    let listed = inputs
+        .shape
+        .geometry
+        .patches
+        .iter()
+        .any(|patch| matches!(patch.topology, Topology::Quads(_)));
+    let gridded = inputs
+        .shape
+        .geometry
+        .patches
+        .iter()
+        .any(|patch| matches!(patch.topology, Topology::Grid { .. }));
+    let cell_word = match (gridded, listed) {
+        (true, false) => "grid cell(s)",
+        (false, true) => "quadrilateral(s)",
+        _ => "cell(s) (of a grid, or quadrilaterals)",
+    };
+    let (cut, cells_skipped) = {
+        let points = &faces.points;
+        let has_value = |at: u32| {
+            let at = at as usize;
+            values.get(at).is_some_and(|value| !value.is_nan())
+                && points[at * 3..at * 3 + 3].iter().all(|one| one.is_finite())
+        };
+        grid_cells::complete_cells(&faces.quads, nodes, has_value).map_err(|why| Refusal::on("shape", why))?
+    };
+    let mut triangles = faces.triangles;
+    triangles.extend(cut);
+    Ok(Field {
         name: inputs.shape.name.clone(),
-        points,
+        points: faces.points,
         triangles,
         values,
         from_field,
+        cells,
+        cells_skipped,
+        cell_word,
     })
 }
 
@@ -196,15 +309,20 @@ impl Operation for Isocontours {
 
     fn suggest(&self, bag: &Pieces, slots: &mut Suggestions<'_>) {
         super::written::suggest_written(bag, None, slots);
+        // **The title names the surface contoured**, not the slot it came in
+        // by: the shared suggestion is the first piece's name, and a contour
+        // written into a package was titled `shape`.
+        if let Some(surface) = super::support::shape_title(bag)
+            && slots.declared("title")
+        {
+            slots.set("title", json!(format!("Contour lines - {surface}")));
+        }
     }
 
     fn check(&self, inputs: &IsocontoursInputs) -> Result<(), Refusal> {
-        if field_of(inputs).is_none() {
-            return Err(Refusal::on(
-                "shape",
-                "an iso-contour is drawn across faces, and this shape has no triangle - `triangulate` makes them from a cloud",
-            ));
-        }
+        // What the field is (over which piece, on which elements) is judged
+        // before its values are counted: a field on the cells is refused for
+        // being on the cells, not for holding fewer values than the nodes.
         // A field over another piece is not the values of this surface: said,
         // rather than quietly contouring the elevation instead.
         if let Some(field) = &inputs.field
@@ -237,6 +355,7 @@ impl Operation for Isocontours {
                 ),
             ));
         }
+        field_of(inputs)?;
         Ok(())
     }
 
@@ -246,8 +365,19 @@ impl Operation for Isocontours {
         params: IsocontoursParams,
         cx: &Context<'_>,
     ) -> Result<Plan, Refusal> {
-        let found =
-            field_of(&inputs).ok_or_else(|| Refusal::on("shape", "no triangulated shape to contour"))?;
+        let found = field_of(&inputs)?;
+        if found.triangles.is_empty() {
+            // Faces there were - the cells of a grid - and every one touches a
+            // node without a value: nothing is left to contour, said as such
+            // rather than as a flat surface or a surface no level crosses.
+            return Err(Refusal::on(
+                "shape",
+                format!(
+                    "every one of the {} {} of `{}` touches a node without a value: there is no complete cell to contour",
+                    found.cells, found.cell_word, found.name
+                ),
+            ));
+        }
         let count = params.count;
         let Some((low, high)) = isocontour::range(&found.values) else {
             return Err(Refusal::on(
@@ -258,7 +388,13 @@ impl Operation for Isocontours {
                 ),
             ));
         };
-        let levels = isocontour::levels(low, high, count as usize).map_err(|e| Refusal::on("count", e))?;
+        // A spacing is the alternative of a count (declared `without`, so the
+        // two never both arrive here): round levels, counted from `start`.
+        let levels = match params.spacing {
+            Some(spacing) => isocontour::levels_spaced_from(low, high, spacing, params.start.unwrap_or(0.0))
+                .map_err(|e| Refusal::on("spacing", e))?,
+            None => isocontour::levels(low, high, count as usize).map_err(|e| Refusal::on("count", e))?,
+        };
         if levels.is_empty() {
             // **An answer, not a failure.** A flat surface has a single
             // value: there is no level between `low` and `high` because they
@@ -352,32 +488,87 @@ impl Operation for Isocontours {
 
         plan.activity.recipe = "isocontours";
         plan.activity.title = format!("isocontours → {title}");
-        plan.activity.parameters.push(Parameter::Double {
-            title: "count".to_string(),
-            value: count,
-            uom: None,
-        });
+        // **The input is the surface contoured**, when it is an object; the
+        // frame is recorded as `crs` by `frame_in`.
+        if let Some(surface) = inputs
+            .shape
+            .known
+            .as_ref()
+            .and_then(|known| known.reference.as_ref())
+        {
+            plan.activity.parameters.push(Parameter::Object {
+                title: "input".to_string(),
+                reference: surface.dor(),
+            });
+        }
+        // The unit the levels are in: the field's, or the frame's vertical one
+        // for the third coordinate.
+        let values_uom = if found.from_field {
+            inputs.field.as_ref().and_then(|field| field.uom.clone())
+        } else {
+            inputs
+                .shape
+                .known
+                .as_ref()
+                .and_then(|known| known.vertical_uom.clone())
+        };
+        match params.spacing {
+            Some(spacing) => {
+                plan.activity.parameters.push(Parameter::Double {
+                    title: "spacing".to_string(),
+                    value: spacing,
+                    uom: values_uom.clone(),
+                });
+                if let Some(start) = params.start {
+                    plan.activity.parameters.push(Parameter::Double {
+                        title: "start".to_string(),
+                        value: start,
+                        uom: values_uom.clone(),
+                    });
+                }
+            }
+            None => plan.activity.parameters.push(Parameter::Double {
+                title: "count".to_string(),
+                value: count,
+                uom: None,
+            }),
+        }
         plan.activity.parameters.push(Parameter::Double {
             title: "levelCount".to_string(),
             value: levels.len() as f64,
             uom: None,
         });
+        // **One unit for every value of the levels**: `spacing` and `start` are
+        // in the unit of the contoured values, and so are the levels cut and
+        // their two ends - a reader of `level` alone must not have to look for
+        // its unit on `spacing`, which a run by `count` does not record.
         plan.activity.parameters.push(Parameter::Double {
             title: "low".to_string(),
             value: levels[0],
-            uom: None,
+            uom: values_uom.clone(),
         });
         plan.activity.parameters.push(Parameter::Double {
             title: "high".to_string(),
             value: levels[levels.len() - 1],
-            uom: None,
+            uom: values_uom.clone(),
         });
+        // **What was contoured, in the frame's own domain.** The third
+        // coordinate of a time horizon is a time, and the label said *the
+        // elevation* whatever the frame: read now from the frame's unit and
+        // direction, by the rule `kind_of` names the bands' kind with.
+        let known = inputs.shape.known.as_ref();
         plan.activity.parameters.push(Parameter::Text {
             title: "contoured".to_string(),
             value: if found.from_field {
-                "a field of the bag"
+                FIELD
             } else {
-                "the elevation"
+                match domain_of(
+                    known.and_then(|known| known.vertical_uom.as_deref()),
+                    known.and_then(|known| known.vertical_up),
+                ) {
+                    Some(domain) => domain.contoured(),
+                    None => Z_UNKNOWN,
+                }
             }
             .to_string(),
         });
@@ -392,7 +583,7 @@ impl Operation for Isocontours {
             plan.activity.parameters.push(Parameter::Double {
                 title: "level".to_string(),
                 value: *level,
-                uom: None,
+                uom: values_uom.clone(),
             });
         }
         // And the same list in a sentence, for whoever reads the quote. Rendered from
@@ -413,6 +604,18 @@ impl Operation for Isocontours {
             plan.says.push(Note {
                 key: "triangles-skipped",
                 detail: format!("{skipped} triangle(s) were skipped: a node of theirs is undefined"),
+            });
+        }
+        if found.cells_skipped > 0 {
+            // The same silence, for the cells of a grid: a cell touching a node
+            // without a value is left out whole - a three-node cell included -
+            // and the lines stop at its edge.
+            plan.says.push(Note {
+                key: "cells-skipped",
+                detail: format!(
+                    "{} of the {} {} were skipped: a corner of theirs has no value",
+                    found.cells_skipped, found.cells, found.cell_word
+                ),
             });
         }
         Ok(plan)
@@ -456,8 +659,8 @@ impl Operation for Isocontours {
         slots.push(count("high", "the highest level"));
         slots.push(Slot::required(
             "contoured",
-            Need::Choice(&["the elevation", "a field of the bag"]),
-            "where the values were read",
+            Need::Choice(CONTOURED),
+            "where the values were read: the third coordinate in the frame's domain (time, elevation, depth, or a z whose direction the frame does not say), or a field",
         ));
         slots
     }
@@ -466,6 +669,48 @@ impl Operation for Isocontours {
 /// The time units a vertical axis counts in - what makes a contoured elevation
 /// a travel time, and its kind `two way time`. The Energistics spellings.
 const TIME_UNITS: &[&str] = &["s", "ms", "us", "ns", "min", "h"];
+
+/// The values were a field's, not a coordinate.
+const FIELD: &str = "a field of the bag";
+/// The third coordinate, under a frame that does not say which way it counts.
+const Z_UNKNOWN: &str = "the z coordinate";
+/// Every word `contoured` can take - the template's closed list.
+const CONTOURED: &[&str] = &["the time", "the elevation", "the depth", Z_UNKNOWN, FIELD];
+
+/// What the third coordinate of a frame measures: a time, an elevation
+/// (counting up) or a depth (counting down).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Domain {
+    Time,
+    Elevation,
+    Depth,
+}
+
+impl Domain {
+    /// Its word in the activity's `contoured`.
+    fn contoured(self) -> &'static str {
+        match self {
+            Domain::Time => "the time",
+            Domain::Elevation => "the elevation",
+            Domain::Depth => "the depth",
+        }
+    }
+}
+
+/// The domain of the third coordinate, from the vertical unit and direction:
+/// a time unit makes it a time whichever way it counts (a time axis counts
+/// down, as a depth does), otherwise the direction decides, and a frame that
+/// says neither leaves it unknown - `None`, never a guess.
+fn domain_of(uom: Option<&str>, up: Option<bool>) -> Option<Domain> {
+    if uom.is_some_and(|uom| TIME_UNITS.contains(&uom)) {
+        return Some(Domain::Time);
+    }
+    match up {
+        Some(true) => Some(Domain::Elevation),
+        Some(false) => Some(Domain::Depth),
+        None => None,
+    }
+}
 
 /// The kind the values are measured under when none is named, looked up by
 /// title in the dictionary - `elevation` for a frame counting up, `depth` for
@@ -479,18 +724,15 @@ fn kind_of(found: &Field, known: Option<&Known>, uom: &str) -> Result<(serde_jso
             "the contoured values are a field's, and nothing says what they measure: name a `propertyKind`",
         ));
     }
-    let title = if TIME_UNITS.contains(&uom) {
-        "two way time"
-    } else {
-        match known.and_then(|known| known.vertical_up) {
-            Some(true) => "elevation",
-            Some(false) => "depth",
-            None => {
-                return Err(Refusal::on(
-                    "propertyKind",
-                    "the surface's frame does not say which way z counts, so neither `elevation` nor `depth` can be told: name a `propertyKind`",
-                ));
-            }
+    let title = match domain_of(Some(uom), known.and_then(|known| known.vertical_up)) {
+        Some(Domain::Time) => "two way time",
+        Some(Domain::Elevation) => "elevation",
+        Some(Domain::Depth) => "depth",
+        None => {
+            return Err(Refusal::on(
+                "propertyKind",
+                "the surface's frame does not say which way z counts, so neither `elevation` nor `depth` can be told: name a `propertyKind`",
+            ));
         }
     };
     Ok((

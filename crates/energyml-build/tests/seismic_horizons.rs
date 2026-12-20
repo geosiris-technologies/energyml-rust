@@ -41,6 +41,7 @@ use energyml_build::operation::{Choices, Identity, NewObject, Numbers, Plan, Reg
 use energyml_build::pieces::{Known, Pieces, Ref, Source};
 use energyml_core::registry::DynObject;
 use energyml_core::value::Reflect;
+use energyml_domain::provenance::Parameter;
 use energyml_domain::{ArraySource, ObjectSource};
 use energyml_geometry::geometry::Topology;
 use energyml_storage::{ArrayBuffer, ArrayData, ArrayLocation, ArrayMetadata, ArrayValues, EpcStore};
@@ -221,7 +222,17 @@ fn bag(texts: &[&str]) -> Pieces {
     bag
 }
 
+/// The answers of a run that **writes the surveys** (`survey` = `write`): what
+/// every test below that expects a survey asks for, since the default writes none.
 fn choices() -> Choices {
+    Choices::new()
+        .set("sourceEpsg", 23031)
+        .set("zUom", "ms")
+        .set("survey", "write")
+}
+
+/// The answers of a run on the defaults: no survey.
+fn by_default() -> Choices {
     Choices::new().set("sourceEpsg", 23031).set("zUom", "ms")
 }
 
@@ -619,8 +630,10 @@ fn with_package(bag: Pieces, known: &[Known]) -> Pieces {
     })
 }
 
+/// The frame is the survey's, so no `sourceEpsg`; the survey is looked for by
+/// title, which is the `write` mode.
 fn ms_only() -> Choices {
-    Choices::new().set("zUom", "ms")
+    Choices::new().set("zUom", "ms").set("survey", "write")
 }
 
 #[test]
@@ -719,4 +732,260 @@ fn a_survey_of_the_package_that_maps_the_indices_elsewhere_is_not_reused() {
     )
     .expect_err("accepted");
     assert!(why.contains("5.000") && why.contains("SURVEY_A"), "{why}");
+}
+
+// -- 7 ------------------------------------------------------------------------
+// The defaults: no survey is written. Each horizon carries its own quadrillage,
+// or is laid on a survey grid the caller designates.
+
+const GRID_UUID: &str = "0b4f0000-0000-4000-8000-0000000000d1";
+const GRID_CRS: &str = "0b4f0000-0000-4000-8000-0000000000d2";
+
+/// Whether a `Point3d` JSON value is the point `(x, y, 0)`.
+fn is_point(value: &Value, x: f64, y: f64) -> bool {
+    [(1, x), (2, y), (3, 0.0)]
+        .into_iter()
+        .all(|(axis, want)| close(&value[format!("Coordinate{axis}").as_str()], want))
+}
+
+/// The lattice a horizon's grid states: the `SupportingGeometry` of its
+/// `Point3dZValueArray` (RESQML 2.2 `Geometry.xsd`, `Point3dZValueArray`, lines
+/// 460-482; `Point3dLatticeArray`, line 379).
+fn own_lattice(grid: &NewObject) -> &Value {
+    let points = &grid.json["Geometry"]["Points"];
+    assert!(
+        points["$type"].as_str().unwrap().ends_with("Point3dZValueArray"),
+        "{points}"
+    );
+    let support = &points["SupportingGeometry"];
+    assert!(
+        support["$type"]
+            .as_str()
+            .unwrap()
+            .ends_with("Point3dLatticeArray"),
+        "{support}"
+    );
+    support
+}
+
+/// **The default**: two horizons of one survey write no survey, and each grid
+/// states its own origin and its own counts, typed from the geometry.
+///
+/// `TOP_ALPHA` starts at the node (inline 100, crossline 20), `ORIGIN`, over 4 x
+/// 5 nodes (3 and 4 intervals). `BASE_BETA` starts at the node (inline 102,
+/// crossline 22): `ORIGIN + 2 * (12.0, -3.5) + 2 * (3.5, 12.0)` is
+/// `(431995.0, 6348583.0)`, over 4 x 6 nodes (3 and 5 intervals). Both are read
+/// back through the real reader, node by node.
+///
+/// Break it: write the survey by default (feature, interpretation and survey
+/// grid come back), write the union's origin for every horizon, or give a
+/// horizon the counts of the other.
+#[test]
+fn by_default_each_horizon_carries_its_own_quadrillage_and_no_survey_is_written() {
+    let text = time_export(&[top_alpha(), base_beta()]);
+    let plan = planned("seismic-horizons", &bag(&[&text]), &by_default());
+
+    for (qualified, count) in [
+        ("resqml22.SeismicLatticeFeature", 0),
+        ("resqml22.GenericFeatureInterpretation", 0),
+        ("resqml22.Grid2dRepresentation", 2),
+        ("resqml22.BoundaryFeature", 2),
+        ("resqml22.HorizonInterpretation", 2),
+        ("eml23.LocalEngineeringCompoundCrs", 1),
+    ] {
+        assert_eq!(count_of(&plan, qualified), count, "{qualified}");
+    }
+    for role in ["survey", "survey-interpretation", "survey-grid"] {
+        assert_eq!(plan.of_role(role).count(), 0, "role `{role}`");
+    }
+    let top = grid_titled(&plan, "TOP_ALPHA");
+    let base = grid_titled(&plan, "BASE_BETA");
+    for (grid, origin, counts) in [(top, ORIGIN, [3, 4]), (base, [431_995.0, 6_348_583.0], [3, 5])] {
+        let lattice = own_lattice(grid);
+        assert!(is_point(&lattice["Origin"], origin[0], origin[1]), "{lattice}");
+        for (axis, count) in counts.into_iter().enumerate() {
+            let dimension = &lattice["Dimension"][axis];
+            assert!(close(&dimension["Spacing"]["Value"], 12.5), "{dimension}");
+            assert_eq!(
+                dimension["Spacing"]["Count"],
+                json!(count),
+                "{} {dimension}",
+                grid.title
+            );
+        }
+    }
+    assert!(
+        !plan
+            .activity
+            .parameters
+            .iter()
+            .any(|p| matches!(p, Parameter::Object { title, .. } if title == "input")),
+        "{:?}",
+        plan.activity.parameters
+    );
+
+    let mut store = open();
+    apply_into(&plan, &mut store);
+    for (spec, grid) in [(top_alpha(), top), (base_beta(), base)] {
+        assert_read_back(&store, &plan, grid, &spec);
+    }
+}
+
+/// A survey grid as a package holds it: 6 inlines by 8 crosslines from `ORIGIN`,
+/// the union of the boxes of `TOP_ALPHA` and `BASE_BETA`, written by hand here.
+fn survey_grid_known(origin: [f64; 2]) -> Known {
+    let dimension = |direction: [f64; 2], nodes: usize| {
+        json!({
+            "$type": "resqml22.Point3dLatticeDimension",
+            "Direction": {
+                "$type": "resqml22.Point3d",
+                "Coordinate1": direction[0],
+                "Coordinate2": direction[1],
+                "Coordinate3": 0.0,
+            },
+            "Spacing": {
+                "$type": "eml23.FloatingPointConstantArray",
+                "Value": 12.5,
+                "Count": nodes - 1,
+            },
+        })
+    };
+    let object = json!({
+        "$type": "resqml22.Grid2dRepresentation",
+        "uuid": GRID_UUID,
+        "SlowestAxisCount": 6,
+        "FastestAxisCount": 8,
+        "Geometry": {
+            "$type": "resqml22.PointGeometry",
+            "LocalCrs": {
+                "$type": "eml23.DataObjectReference",
+                "Uuid": GRID_CRS,
+                "QualifiedType": "eml23.LocalEngineeringCompoundCrs",
+                "Title": "survey frame",
+            },
+            "Points": {
+                "$type": "resqml22.Point3dLatticeArray",
+                "Origin": {
+                    "$type": "resqml22.Point3d",
+                    "Coordinate1": origin[0],
+                    "Coordinate2": origin[1],
+                    "Coordinate3": 0.0,
+                },
+                "Dimension": [dimension([0.96, -0.28], 6), dimension([0.28, 0.96], 8)],
+            },
+        },
+    });
+    Known {
+        reference: Some(Ref::new(
+            GRID_UUID,
+            "resqml22.Grid2dRepresentation",
+            "ST0202 grid",
+        )),
+        json: Some(object),
+        ..Default::default()
+    }
+}
+
+/// Every horizon is laid on the grid designated, each at its own place, in the
+/// grid's frame, with nothing created and the grid recorded once as an input.
+///
+/// The starts are typed from the geometry: `TOP_ALPHA` takes the grid's node
+/// (0, 0) so `StartValue` is 0; `BASE_BETA` the node (2, 2) of 6 x 8, so
+/// `2 * 8 + 2 = 18` (`NodeIndicesOnSupportingRepresentation`).
+///
+/// Break it: create the survey objects anyway, give both horizons the same
+/// start, drop the `input` parameter, or record it once per horizon.
+#[test]
+fn a_designated_survey_grid_takes_every_horizon_and_is_recorded_once_as_an_input() {
+    let text = time_export(&[top_alpha(), base_beta()]);
+    let pieces = bag(&[&text]).with("surveyGrid", Source::Object(survey_grid_known(ORIGIN)));
+    let plan = planned("seismic-horizons", &pieces, &ms_only_by_default());
+
+    for (qualified, count) in [
+        ("resqml22.SeismicLatticeFeature", 0),
+        ("resqml22.GenericFeatureInterpretation", 0),
+        ("resqml22.Grid2dRepresentation", 2),
+        ("eml23.LocalEngineeringCompoundCrs", 0),
+    ] {
+        assert_eq!(count_of(&plan, qualified), count, "{qualified}");
+    }
+    let top = grid_titled(&plan, "TOP_ALPHA");
+    let base = grid_titled(&plan, "BASE_BETA");
+    for horizon in [top, base] {
+        let support = &horizon.json["Geometry"]["Points"]["SupportingGeometry"];
+        assert!(
+            support["$type"]
+                .as_str()
+                .unwrap()
+                .ends_with("Point3dFromRepresentationLatticeArray"),
+            "{support}"
+        );
+        assert_eq!(support["SupportingRepresentation"]["Uuid"], json!(GRID_UUID));
+        assert_eq!(horizon.json["Geometry"]["LocalCrs"]["Uuid"], json!(GRID_CRS));
+    }
+    assert_eq!(selection(top)["StartValue"], json!(0));
+    assert_eq!(selection(base)["StartValue"], json!(18));
+    let inputs: Vec<&str> = plan
+        .activity
+        .parameters
+        .iter()
+        .filter_map(|p| match p {
+            Parameter::Object { title, reference } if title == "input" => reference["Uuid"].as_str(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(inputs, vec![GRID_UUID]);
+}
+
+/// The answers of a run with no frame to create (the grid's is taken) and the
+/// defaults for the survey.
+fn ms_only_by_default() -> Choices {
+    Choices::new().set("zUom", "ms")
+}
+
+/// A horizon that does not fall on the designated grid is refused naming it, and
+/// a designation with `survey` = `write` is refused: a horizon is laid on one
+/// survey or the other.
+///
+/// Break it: skip the match against the grid (the shifted grid is accepted), or
+/// let both through.
+#[test]
+fn a_designated_grid_is_refused_when_a_horizon_does_not_fit_or_when_a_survey_is_written() {
+    let text = time_export(&[top_alpha(), base_beta()]);
+    let given = |known: Known| bag(&[&text]).with("surveyGrid", Source::Object(known));
+
+    let why = plan_of(
+        "seismic-horizons",
+        &given(survey_grid_known([ORIGIN[0] + 5.0, ORIGIN[1]])),
+        &ms_only_by_default(),
+    )
+    .expect_err("accepted");
+    assert!(
+        why.contains("surveyGrid") && why.contains("TOP_ALPHA") && why.contains("5.000"),
+        "{why}"
+    );
+
+    let why = plan_of(
+        "seismic-horizons",
+        &given(survey_grid_known(ORIGIN)),
+        &ms_only_by_default().set("survey", "write"),
+    )
+    .expect_err("accepted");
+    assert!(why.contains("surveyGrid") && why.contains("write"), "{why}");
+}
+
+/// `surveyTitle` names a survey, and none is written by default: it is said to
+/// have no effect.
+///
+/// Break it: drop the note, or let the title write a survey.
+#[test]
+fn survey_title_has_no_effect_without_the_write_mode_and_is_said() {
+    let text = time_export(&[top_alpha()]);
+    let plan = planned(
+        "seismic-horizons",
+        &bag(&[&text]),
+        &by_default().set("surveyTitle", "MY SURVEY"),
+    );
+    assert!(says(&plan).contains(&"survey-title-unused"), "{:?}", says(&plan));
+    assert_eq!(plan.of_role("survey").count(), 0);
 }

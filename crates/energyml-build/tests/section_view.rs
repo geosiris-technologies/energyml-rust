@@ -788,6 +788,92 @@ fn under_a_frame_counting_down_the_elevation_is_written_as_its_depth() {
     );
 }
 
+/// **The frame is recorded as `crs`, once, and never as an `input`.** `input`
+/// is the object the run worked on; the system its coordinates are in has its
+/// own title, which the template declares. An operation other than
+/// `isocontours` (here `section-view`) writes it through `frame_in`.
+///
+/// Break it: let `frame_in` title the frame `input` again (the frame is then an
+/// `input` and `crs` is missing), or leave the choice recorder to add a second
+/// `crs` beside the one `frame_in` wrote.
+#[test]
+fn the_frame_is_recorded_under_crs_once_and_never_as_an_input() {
+    let depth = frame(
+        "0b4f0000-0000-4000-8000-000000000001",
+        "eml23.LocalEngineeringCompoundCrs",
+        true,
+    );
+    let dor = depth.crs.as_ref().unwrap().dor();
+    let choices = Choices::new()
+        .set("crs", dor.clone())
+        .set("elevation", 35.0)
+        .set("title", "Section A-A'");
+    let pieces = bag(&drawing(&inputs()), None).with("crs", Source::Object(depth));
+    let plan = plan(&pieces, choices).unwrap_or_else(|e| panic!("{e:?}"));
+    let named = |wanted: &str| -> Vec<&Value> {
+        plan.activity
+            .parameters
+            .iter()
+            .filter_map(|p| match p {
+                energyml_domain::provenance::Parameter::Object { title, reference } if title == wanted => {
+                    Some(reference)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let frames = named("crs");
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert_eq!(frames[0]["Uuid"], dor["Uuid"]);
+    assert!(
+        named("input").iter().all(|one| one["Uuid"] != dor["Uuid"]),
+        "the frame is not an input: {:?}",
+        named("input")
+    );
+}
+
+/// **An activity written before the frame had its own title still reads.** The
+/// frame sat under `input`, among the objects worked on; it is recognised by the
+/// type of the object it names, and a `crs` parameter, when there is one, wins.
+/// The activities here are fabricated JSON.
+///
+/// Break it: read only `crs` (the old activity then has no frame), take the
+/// first `input` whatever it names (the trajectory is taken for the frame), or
+/// let an `input` beat a `crs`.
+#[test]
+fn an_activity_with_the_frame_under_input_still_reads() {
+    let reference =
+        |uuid: &str, qualified: &str| json!({"Uuid": uuid, "QualifiedType": qualified, "Title": "t"});
+    let parameter = |title: &str, reference: Value| json!({"Title": title, "DataObject": reference});
+    let well = reference(
+        "11111111-0000-4000-8000-000000000001",
+        "resqml22.WellboreTrajectoryRepresentation",
+    );
+    let old = reference(
+        "22222222-0000-4000-8000-000000000002",
+        "eml23.LocalEngineeringCompoundCrs",
+    );
+    let new = reference(
+        "33333333-0000-4000-8000-000000000003",
+        "eml23.LocalEngineeringCompoundCrs",
+    );
+
+    let before = vec![parameter("input", well.clone()), parameter("input", old.clone())];
+    let found = energyml_build::read::activity_crs(&before).expect("the frame under `input`");
+    assert_eq!(found["Uuid"], old["Uuid"]);
+
+    let after = vec![
+        parameter("input", old.clone()),
+        parameter("input", well.clone()),
+        parameter("crs", new.clone()),
+    ];
+    let found = energyml_build::read::activity_crs(&after).expect("the frame under `crs`");
+    assert_eq!(found["Uuid"], new["Uuid"]);
+
+    // Nothing that names a coordinate system: no frame, rather than a guess.
+    assert!(energyml_build::read::activity_crs(&[parameter("input", well)]).is_none());
+}
+
 // -- further drawings -------------------------------------------------------
 
 /// The need: an attachment as a folder that holds all the exports.
