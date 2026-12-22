@@ -33,6 +33,12 @@
 //! allows only for a contiguous, unfiltered, native-endian dataset - and would
 //! need `unsafe`, which this crate forbids. Worth doing the day a profile says
 //! so; not worth pretending it is already done.
+//!
+//! # One file, and no other
+//!
+//! An HDF5 file can point at other files, and the library follows. This backend
+//! does not let it: every dataset opened and every path written goes through
+//! `inside`, which refuses what leads elsewhere (ADR-0058).
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
@@ -45,6 +51,11 @@ use crate::array::ByteOrder;
 use crate::array::{ArrayBuffer, ArrayData, ArrayMetadata, ArrayValues};
 use crate::backend::ArrayBackend;
 use crate::error::{Error, ExternalDataReason, Result};
+
+mod inside;
+
+use inside::Opened;
+pub use inside::links_read;
 
 /// Reads arrays from HDF5 files.
 pub struct Hdf5Backend;
@@ -90,7 +101,7 @@ impl ArrayBackend for Hdf5Backend {
 
     fn metadata(&self, file: &Path, path_in_file: &str) -> Result<ArrayMetadata> {
         let handle = open(file)?;
-        let dataset = dataset(&handle, file, path_in_file)?;
+        let dataset = handle.dataset(file, path_in_file)?;
         Ok(ArrayMetadata::new(
             dataset.shape().iter().map(|d| *d as i64).collect(),
             element_type(&dataset, file, path_in_file)?,
@@ -106,7 +117,7 @@ impl ArrayBackend for Hdf5Backend {
     /// order down then refuses rather than picking the usual one.
     fn byte_order(&self, file: &Path, path_in_file: &str) -> Result<Option<ByteOrder>> {
         let handle = open(file)?;
-        let dataset = dataset(&handle, file, path_in_file)?;
+        let dataset = handle.dataset(file, path_in_file)?;
         let dtype = dataset
             .dtype()
             .map_err(|e| external(file, path_in_file, ExternalDataReason::Backend(e.to_string())))?;
@@ -122,7 +133,7 @@ impl ArrayBackend for Hdf5Backend {
 
     fn read(&self, file: &Path, path_in_file: &str, start: &[i64], count: &[i64]) -> Result<ArrayData> {
         let handle = open(file)?;
-        let dataset = dataset(&handle, file, path_in_file)?;
+        let dataset = handle.dataset(file, path_in_file)?;
         let shape: Vec<i64> = dataset.shape().iter().map(|d| *d as i64).collect();
         let selection = Selection::of(&shape, start, count, file, path_in_file)?;
         let descriptor = descriptor(&dataset, file, path_in_file)?;
@@ -215,7 +226,7 @@ impl ArrayBackend for Hdf5Backend {
         out: &mut ArrayBuffer<'_>,
     ) -> Result<ArrayMetadata> {
         let handle = open(file)?;
-        let dataset = dataset(&handle, file, path_in_file)?;
+        let dataset = handle.dataset(file, path_in_file)?;
         let shape: Vec<i64> = dataset.shape().iter().map(|d| *d as i64).collect();
         let selection = Selection::of(&shape, start, count, file, path_in_file)?;
         let descriptor = descriptor(&dataset, file, path_in_file)?;
@@ -259,7 +270,8 @@ impl ArrayBackend for Hdf5Backend {
 
     fn file_uuid(&self, file: &Path) -> Result<Option<String>> {
         let handle = open(file)?;
-        let Ok(attribute) = handle.attr("uuid") else {
+        // An attribute of the root: held by the file itself, behind no link.
+        let Ok(attribute) = handle.file().attr("uuid") else {
             return Ok(None);
         };
         // §3.2.3: "a single string of 36 characters […] canonical format (lower
@@ -283,7 +295,7 @@ impl ArrayBackend for Hdf5Backend {
     fn write(&self, file: &Path, path_in_file: &str, data: &ArrayData) -> Result<()> {
         let handle = open_for_writing(file)?;
         write_into(&handle, file, path_in_file, data)?;
-        handle.flush().map_err(|e| {
+        handle.file().flush().map_err(|e| {
             external(
                 file,
                 path_in_file,
@@ -312,14 +324,15 @@ impl ArrayBackend for Hdf5Backend {
             .iter()
             .map(|(path, data)| write_into(&handle, file, path, data))
             .collect();
-        if let Err(e) = handle.flush() {
+        if let Err(e) = handle.file().flush() {
             return every(format!("flushing the file: {e}"));
         }
         written
     }
 
     fn set_file_uuid(&self, file: &Path, uuid: &str) -> Result<()> {
-        let handle = open_for_writing(file)?;
+        let opened = open_for_writing(file)?;
+        let handle = opened.file();
         let fail = |message: String| Error::ExternalData {
             location: file.display().to_string(),
             reason: ExternalDataReason::Backend(message),
@@ -443,7 +456,7 @@ const DEFAULT_OPEN_LIMIT: usize = 8;
 /// One file held open, and what it looked like when it was.
 struct Cached {
     path: PathBuf,
-    handle: hdf5::File,
+    handle: Opened,
     /// Modification time and length at the moment it was opened.
     ///
     /// The reason the cache is safe. A handle held across somebody else's write
@@ -541,7 +554,7 @@ fn evict(file: &Path) {
 /// travels - a reservoir model carries arrays by the ten thousand, and the
 /// requirement's own observation is right that they nearly always live in a
 /// single file.
-fn open(file: &Path) -> Result<hdf5::File> {
+fn open(file: &Path) -> Result<Opened> {
     let stamp = stamp_of(file);
     if let Ok(mut files) = cache().lock()
         && let Some(at) = files.entries.iter().position(|entry| entry.path == file)
@@ -561,10 +574,12 @@ fn open(file: &Path) -> Result<hdf5::File> {
     if let Ok(mut files) = cache().lock() {
         files.opens += 1;
     }
-    let handle = hdf5::File::open(file).map_err(|e| Error::ExternalData {
-        location: file.display().to_string(),
-        reason: ExternalDataReason::Backend(e.to_string()),
-    })?;
+    let handle = hdf5::File::open(file)
+        .map(Opened::new)
+        .map_err(|e| Error::ExternalData {
+            location: file.display().to_string(),
+            reason: ExternalDataReason::Backend(e.to_string()),
+        })?;
 
     if let Ok(mut files) = cache().lock()
         && files.limit > 0
@@ -590,7 +605,7 @@ fn open(file: &Path) -> Result<hdf5::File> {
 /// the caller's, once for one dataset or for many.
 const STRINGS_NOT_WRITTEN: &str = "the values are strings, and this backend writes numbers only: write a string column inline (`StringXmlArray`)";
 
-fn write_into(handle: &hdf5::File, file: &Path, path_in_file: &str, data: &ArrayData) -> Result<()> {
+fn write_into(opened: &Opened, file: &Path, path_in_file: &str, data: &ArrayData) -> Result<()> {
     let bad = |message: String| external(file, path_in_file, ExternalDataReason::Backend(message));
 
     // The shape is the object's, not the buffer's, and the two disagreeing
@@ -618,6 +633,11 @@ fn write_into(handle: &hdf5::File, file: &Path, path_in_file: &str, data: &Array
     if matches!(data.values, ArrayValues::Text(_)) {
         return Err(bad(STRINGS_NOT_WRITTEN.to_string()));
     }
+
+    // Before a group is opened or made: one that is a link to another file would
+    // put the values there.
+    opened.check_path(file, path_in_file)?;
+    let handle = opened.file();
 
     // Groups first: `/resqml20/<uuid>/points_patch0` needs two of them, and
     // HDF5 will not create them on the way past.
@@ -674,7 +694,7 @@ fn write_into(handle: &hdf5::File, file: &Path, path_in_file: &str, data: &Array
     Ok(())
 }
 
-fn open_for_writing(file: &Path) -> Result<hdf5::File> {
+fn open_for_writing(file: &Path) -> Result<Opened> {
     // A read handle held on this file would go stale the moment the write
     // lands, and HDF5 will not open a file read-write while it is open
     // read-only in the same process. Dropped before, not after.
@@ -684,7 +704,7 @@ fn open_for_writing(file: &Path) -> Result<hdf5::File> {
         reason: ExternalDataReason::Backend(e.to_string()),
     };
     if file.exists() {
-        return hdf5::File::open_rw(file).map_err(fail);
+        return hdf5::File::open_rw(file).map(Opened::new).map_err(fail);
     }
     if let Some(folder) = file.parent()
         && !folder.as_os_str().is_empty()
@@ -706,14 +726,8 @@ fn open_for_writing(file: &Path) -> Result<hdf5::File> {
     hdf5::File::with_options()
         .with_fcpl(|plist| plist.obj_track_times(false))
         .create(file)
+        .map(Opened::new)
         .map_err(fail)
-}
-
-fn dataset(handle: &hdf5::File, file: &Path, path_in_file: &str) -> Result<hdf5::Dataset> {
-    handle.dataset(path_in_file).map_err(|_| Error::ExternalData {
-        location: file.display().to_string(),
-        reason: ExternalDataReason::PathMissing(path_in_file.to_string()),
-    })
 }
 
 fn descriptor(dataset: &hdf5::Dataset, file: &Path, path_in_file: &str) -> Result<TypeDescriptor> {

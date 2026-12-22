@@ -58,6 +58,13 @@ energyml --h5 '//server/share/model.h5' h5 model.epc
 
 The decision is in [ADR 0057](adr/0057-a-name-in-a-document-is-not-followed-to-another-machine.md).
 
+The same holds inside a data file. HDF5 lets a file point at others (an external
+link, external raw storage, a virtual dataset over other files): that array is
+refused, by name, and the rest of the file is read. If another file of the folder
+holds the dataset at the same path, the search finds it; otherwise designate one
+with `--h5`, or write the values into the file itself
+([ADR 0058](adr/0058-a-data-file-is-not-followed-into-another-file.md)).
+
 ## What you are told
 
 The search never goes somewhere unexpected in silence. What it says depends on

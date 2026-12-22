@@ -2533,6 +2533,9 @@ impl EpcStore {
 
         let mut opened = 0usize;
         let mut no_backend: Option<Error> = None;
+        // A file that has the path and leads to another file instead of holding the
+        // values: the search goes on, and this is the answer when nobody has them.
+        let mut elsewhere: Option<Error> = None;
         for candidate in &candidates {
             // A file no backend reads is not a candidate at all: no format, no
             // question to ask it. The reason is kept: if *no* candidate ever
@@ -2549,7 +2552,17 @@ impl EpcStore {
             // is a test the candidate list has already applied.
             if !dataset.is_empty() {
                 opened += 1;
-                if backend.metadata(&candidate.path, &dataset).is_err() {
+                if let Err(why) = backend.metadata(&candidate.path, &dataset) {
+                    if matches!(
+                        why,
+                        Error::ExternalData {
+                            reason: ExternalDataReason::RefusedReference { .. },
+                            ..
+                        }
+                    ) {
+                        self.record(Diagnostic::warning(&location.field_path, why.to_string()));
+                        elsewhere.get_or_insert(why);
+                    }
                     continue;
                 }
             }
@@ -2591,6 +2604,11 @@ impl EpcStore {
                     origin: candidate.origin,
                 },
             ));
+        }
+
+        if let Some(why) = elsewhere {
+            self.note_refused_name(&declared, None);
+            return Err(why);
         }
 
         // Nothing held it. The message says how hard it looked, because "file

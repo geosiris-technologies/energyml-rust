@@ -121,7 +121,7 @@ pub use context::{Context, DeletedFilter, DeletedResource, Found, Navigable, Sco
 pub use dataspaces::EnergymlDataspaces;
 pub use epc::overlay::SavePolicy;
 pub use epc::{EpcStore, SaveOptions, Unreadable};
-pub use error::{Diagnostic, Error, ExternalDataReason, Result, Severity};
+pub use error::{Diagnostic, Error, ExternalDataReason, FileReference, Result, Severity};
 pub use external_name::NameRefusal;
 pub use graph::{Edge, EdgeKind, RefIssue, RefIssueKind};
 pub use kinds::{Judged, KindBasis, KindRules, StandardRules};

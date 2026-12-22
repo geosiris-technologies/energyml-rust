@@ -84,6 +84,10 @@ If the message says that the name points to another machine, the package names a
 file on a network share: that name is not followed. Copy the file beside the
 package, or designate it with `--h5`.
 
+If it says that a data file is not followed into another file, the values of that
+array are not in the `.h5`, which only points at them. Designate with `--h5` a file
+that holds them at the same path, or write them into the `.h5`.
+
 The order in which the files are tried, and what the command says when it goes
 somewhere the package did not point, is in
 [Where the arrays are looked for](array-files.md).

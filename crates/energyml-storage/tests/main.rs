@@ -28,6 +28,7 @@ mod empty_package;
 mod external_forms;
 mod extract;
 mod fixtures;
+mod h5_references;
 mod hdf5_strings;
 mod hdf5_write;
 mod kinds;

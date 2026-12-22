@@ -33,7 +33,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use energyml_storage::array::{ArrayLocation, ArrayValues};
 use energyml_storage::backend::ArrayBackend;
-use energyml_storage::hdf5::{Hdf5Backend, close_cached_files, real_opens, set_open_file_limit};
+use energyml_storage::hdf5::{Hdf5Backend, close_cached_files, links_read, real_opens, set_open_file_limit};
 
 // The reference-package finder shared by the test crates (this binary has its own root).
 mod fixtures;
@@ -216,6 +216,49 @@ fn the_store_reads_through_the_cache() {
         let _ = location(&path);
     }
     assert_eq!(real_opens() - before, 1, "ten metadata calls, one open");
+}
+
+/// Telling whether a path leaves the file reads each link once, not once per read.
+///
+/// A real file holds tens of thousands of datasets, sometimes in one group, and the
+/// kind of a link is only known by listing its group (ADR-0058). Listed at every
+/// read, that is quadratic; the count says it is not.
+///
+/// Break it: do not keep the listing in `Judged::groups`.
+#[test]
+fn the_links_of_a_group_are_read_once_per_opening() {
+    let _serial = one_at_a_time();
+    const DATASETS: u64 = 40;
+    let path = write_file("links", 1.0);
+    let one = energyml_storage::array::ArrayData {
+        metadata: energyml_storage::array::ArrayMetadata::new(vec![1], "f64".to_string()),
+        values: ArrayValues::F64(vec![1.0]),
+    };
+    let names: Vec<String> = (0..DATASETS).map(|n| format!("/flat/{n}")).collect();
+    let items: Vec<_> = names.iter().map(|name| (name.as_str(), &one)).collect();
+    for written in Hdf5Backend.write_many(&path, &items) {
+        written.expect("written");
+    }
+    close_cached_files();
+
+    let before = links_read();
+    for _ in 0..3 {
+        for name in &names {
+            Hdf5Backend.metadata(&path, name).expect("the shape");
+            Hdf5Backend.read(&path, name, &[], &[]).expect("the values");
+        }
+    }
+    // The root holds `values` and `flat`, and `flat` the datasets.
+    assert_eq!(
+        links_read() - before,
+        2 + DATASETS,
+        "every link once, over 240 reads"
+    );
+
+    // A new dataset in that group costs none of its links: nothing is there yet.
+    let before = links_read();
+    Hdf5Backend.write(&path, "/flat/new", &one).expect("written");
+    assert_eq!(links_read() - before, 2, "the root only");
 }
 
 /// What the cache is worth on a real package, in opens and in milliseconds.

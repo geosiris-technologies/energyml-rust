@@ -175,6 +175,17 @@ pub enum ExternalDataReason {
     },
     /// The file was found but the dataset path inside it was not.
     PathMissing(String),
+    /// The data file does not hold these values: at this path it refers to
+    /// **another file**, and a data file is not followed into another one.
+    ///
+    /// About one array. The others of the same file are read.
+    RefusedReference {
+        /// How the file refers to the other one.
+        reference: FileReference,
+        /// The other file, as this one names it, when that can be read without
+        /// going there.
+        target: Option<String>,
+    },
     /// The file identifies itself with a different uuid than the package says.
     ///
     /// The EPC specification requires an HDF5 file to carry, at its root, a
@@ -216,6 +227,18 @@ impl fmt::Display for ExternalDataReason {
                  file, designate it yourself (`--h5 PATH`, or `ExternalFiles::offer`)"
             ),
             Self::PathMissing(path) => write!(f, "no dataset at `{path}` in the file"),
+            Self::RefusedReference { reference, target } => {
+                write!(f, "{reference}")?;
+                if let Some(target) = target {
+                    write!(f, " (`{target}`)")?;
+                }
+                write!(
+                    f,
+                    ", and a data file is not followed into another file; write the values into this file, \
+                     or designate a file that holds them at this path (`--h5 PATH`, or \
+                     `ExternalFiles::offer`)"
+                )
+            }
             Self::UuidMismatch { expected, found } => {
                 write!(
                     f,
@@ -228,6 +251,37 @@ impl fmt::Display for ExternalDataReason {
                 "the shape promises {promised} value(s) and the block holds {held}"
             ),
         }
+    }
+}
+
+/// How a data file refers to another file ([`ExternalDataReason::RefusedReference`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FileReference {
+    /// A link of the path stands for an object of another file.
+    ExternalLink,
+    /// The path goes through a symbolic link whose target cannot be read, in a file
+    /// that also holds links to other files.
+    SymbolicLink,
+    /// The values of the dataset are kept in another file, raw.
+    ExternalStorage,
+    /// The dataset is assembled from others, one of which is in another file or
+    /// cannot be told.
+    VirtualDataset,
+}
+
+impl fmt::Display for FileReference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ExternalLink => "the path goes through a link to another file",
+            Self::SymbolicLink => {
+                "the path goes through a symbolic link, in a file that also links to other files"
+            }
+            Self::ExternalStorage => "the values are kept in another file",
+            Self::VirtualDataset => {
+                "the dataset is virtual, and one of its sources is another file or cannot be told"
+            }
+        })
     }
 }
 
