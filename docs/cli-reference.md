@@ -1234,6 +1234,13 @@ Options:
           Write a package whose declarations name the files the search found.
           
           The point of the whole exercise: a package that has been renamed reads anyway, but every reader after you pays for the search. This writes the answer down once.
+          
+          The names are relative to the folder of the package. When several files hold the same arrays, the fix is refused: designate one with `--h5`.
+
+      --outside
+          With `--fix`: also name a data file that is outside the folder of the package.
+          
+          By a path that climbs (`../data/x.h5`) on the same volume, by an absolute one otherwise. Such a name may lead nowhere on another computer. Without this option the name is left as it is, and the command says so.
 
       --interactive
           Ask for a path for every file the search could not find.

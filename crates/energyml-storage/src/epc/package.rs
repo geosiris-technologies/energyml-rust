@@ -344,7 +344,9 @@ pub fn parse_relationships_counting(xml: &[u8], part: &str) -> (Vec<Relationship
                     match attribute.key.as_ref() {
                         b"Id" => id = text,
                         b"Type" => kind = text,
-                        b"Target" => target = text,
+                        // Unescaped: a file called `A&B.h5` is written
+                        // `A&amp;B.h5` here, and its name has no `;`.
+                        b"Target" => target = unescape_attr(&attribute.value),
                         b"TargetMode" => mode = text,
                         _ => {}
                     }
@@ -379,7 +381,7 @@ pub fn parse_relationships_counting(xml: &[u8], part: &str) -> (Vec<Relationship
     (out, diagnostics, seen.probes)
 }
 
-use super::raw_xml::local_name;
+use super::raw_xml::{local_name, unescape_attr};
 
 #[cfg(test)]
 mod tests {

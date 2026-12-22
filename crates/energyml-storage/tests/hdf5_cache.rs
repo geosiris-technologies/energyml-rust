@@ -261,6 +261,38 @@ fn the_links_of_a_group_are_read_once_per_opening() {
     assert_eq!(links_read() - before, 2, "the root only");
 }
 
+/// A package opened by a bare name, `model.epc` typed in its own folder, is looked
+/// at there: the folder of such a path is an empty path, which no listing accepts.
+///
+/// Here because the current folder belongs to the process, as the cache does.
+///
+/// Break it: give the store `path.parent()` as its folder.
+#[test]
+fn a_package_opened_by_a_bare_name_finds_the_files_beside_it() {
+    let _serial = one_at_a_time();
+    let data = write_file("found_by_its_content", 5.0);
+    let folder = data.parent().expect("a folder");
+    let bytes = energyml_storage::extract::empty_package(None).expect("an empty package");
+    std::fs::write(folder.join("bare.epc"), bytes).expect("a package");
+
+    let home = std::env::current_dir().expect("a current folder");
+    std::env::set_current_dir(folder).expect("the folder of the package");
+    let store = energyml_storage::EpcStore::open("bare.epc", std::sync::Arc::new(energyml_schemas::all()));
+    // Named by nobody: found by the listing of the folder, or not at all.
+    let read = store.map(|store| {
+        store.read_array(&ArrayLocation {
+            file: "renamed.h5".to_string(),
+            path_in_file: "/values".to_string(),
+            ..Default::default()
+        })
+    });
+    close_cached_files();
+    std::env::set_current_dir(home).expect("back");
+    let _ = std::fs::remove_file(folder.join("bare.epc"));
+    read.expect("the package opens")
+        .expect("the file beside it is found");
+}
+
 /// What the cache is worth on a real package, in opens and in milliseconds.
 ///
 /// Reports rather than asserts a duration - the count is the claim, the clock

@@ -102,3 +102,4 @@
 - [0056 One door from a value to a colour](adr/0056-one-door-from-a-value-to-a-colour.md)
 - [0057 A name in a document is not followed to another machine](adr/0057-a-name-in-a-document-is-not-followed-to-another-machine.md)
 - [0058 A data file is not followed into another file](adr/0058-a-data-file-is-not-followed-into-another-file.md)
+- [0059 The name of a data file is relative, and each array has its own](adr/0059-the-name-of-a-data-file-is-relative-and-each-array-has-its-own.md)

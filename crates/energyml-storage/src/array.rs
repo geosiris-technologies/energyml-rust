@@ -261,6 +261,16 @@ pub fn file_field(part_type: &str) -> &'static str {
     }
 }
 
+/// The field of a located part that refers to its `EpcExternalPartReference`, for
+/// the two forms that name their file through one; `None` for the others.
+pub(crate) fn proxy_field(part_type: &str) -> Option<&'static str> {
+    match part_type {
+        OLD_FORM => Some("hdf_proxy"),
+        MID_FORM => Some("epc_external_part_reference"),
+        _ => None,
+    }
+}
+
 /// The field of a located part that holds the **path inside the file** -
 /// `path_in_hdf_file` for the eml 2.0 form, `data` for a WITSML `ChannelData`,
 /// `path_in_external_file` otherwise.
@@ -872,6 +882,55 @@ impl ArrayBuffer<'_> {
 /// eml 2.1/2.2 array.
 pub fn is_array_pointer(info: &energyml_core::reflect::TypeInfo) -> bool {
     info.kind == TypeKind::Struct && (info.name == NEW_FORM || info.name == MID_FORM || info.name == OLD_FORM)
+}
+
+/// The one spelling of a dataset path, for **comparing** two of them.
+///
+/// `/RESQML/x`, `RESQML/x`, `//RESQML/x` and `/RESQML/x/` lead HDF5 to the same
+/// dataset: a leading `/`, no empty nor `.` segment, no trailing `/`. The case is
+/// kept, since HDF5 tells `/a` from `/A`. A key, never a path to read with: a
+/// backend is given the path as the object wrote it.
+///
+/// ```
+/// use energyml_storage::array::dataset_key;
+///
+/// assert_eq!(dataset_key("RESQML//x/"), "/RESQML/x");
+/// ```
+pub fn dataset_key(path: &str) -> String {
+    let mut key = String::with_capacity(path.len() + 1);
+    for name in path.split('/').filter(|name| !name.is_empty() && *name != ".") {
+        key.push('/');
+        key.push_str(name);
+    }
+    if key.is_empty() {
+        key.push('/');
+    }
+    key
+}
+
+/// One array pointer of a package: which object holds it, and what it says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArrayPointer {
+    /// The uri of the object that holds the pointer.
+    pub object: String,
+    /// The uuid of that object, in lower case.
+    pub uuid: String,
+    /// What the pointer says: the field ([`ArrayLocation::field_path`]), the file
+    /// as the package names it (empty when nothing names one), the path inside it
+    /// and the proxy it goes through.
+    pub location: ArrayLocation,
+}
+
+/// Every array pointer of a package. See
+/// [`EpcStore::array_pointers`][crate::EpcStore::array_pointers].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ArrayPointers {
+    /// The pointers, object after object.
+    pub pointers: Vec<ArrayPointer>,
+    /// The objects that could not be read, `(uri, why)`: what they point at is
+    /// unknown.
+    pub unread: Vec<(String, String)>,
 }
 
 /// Where an array's numbers were actually found, and why there.

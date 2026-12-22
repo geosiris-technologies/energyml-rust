@@ -49,7 +49,7 @@ use hdf5::types::{FloatSize, IntSize, TypeDescriptor};
 use crate::array::ByteOrder;
 
 use crate::array::{ArrayBuffer, ArrayData, ArrayMetadata, ArrayValues};
-use crate::backend::ArrayBackend;
+use crate::backend::{ArrayBackend, has_hdf5_extension};
 use crate::error::{Error, ExternalDataReason, Result};
 
 mod inside;
@@ -86,17 +86,19 @@ impl ArrayBackend for Hdf5Backend {
         if let Some(mime) = mime {
             return mime.contains("hdf5") || mime.contains("hdf");
         }
-        if file
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("h5") || e.eq_ignore_ascii_case("hdf5"))
-        {
-            return true;
-        }
         // Neither a MIME type nor a telling extension: a workflow engine hands
         // its tools `dataset_7.dat`. The content decides - the HDF5 signature
         // opens the file - so such a file is read, and a file of another
         // format (CSV, Parquet) still steps aside for the backend that has it.
-        has_hdf5_signature(file)
+        self.recognises(file)
+    }
+
+    fn recognises(&self, file: &Path) -> bool {
+        has_hdf5_extension(file) || has_hdf5_signature(file)
+    }
+
+    fn opens(&self, file: &Path) -> Result<()> {
+        open(file).map(|_| ())
     }
 
     fn metadata(&self, file: &Path, path_in_file: &str) -> Result<ArrayMetadata> {

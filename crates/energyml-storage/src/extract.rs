@@ -426,7 +426,7 @@ fn copy_array(
 
 /// Whether two paths are the same file on the disk. A path that does not exist
 /// yet is not the same as one that does.
-fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+pub(crate) fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,

@@ -344,6 +344,8 @@ fn move_file(store: &mut EpcStore, plan: &Rename) -> Result<FileMove> {
             destination.display()
         ))
     })?;
+    // What the searches found under the old name is gone from there.
+    store.forget_data_files();
     Ok(FileMove::Moved(destination))
 }
 

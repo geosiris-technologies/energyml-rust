@@ -23,7 +23,13 @@ the next one.
 | 2 | A file **offered** without a name, in the order given | `--h5 path/to/data.h5` |
 | 3 | The name the document **writes**, absolute or relative to the package's folder | the pointer and the `.rels` of its proxy |
 | 4 | The file beside the package with the **package's name** | `model.epc` gives `model.h5` |
-| 5 | **Any other file** in the package's folder, in a stable order | the folder, not its subfolders |
+| 5 | **Any other file** in the package's folder: `.h5` and `.hdf5` first, then the others, by name | the folder, not its subfolders |
+
+Between 3 and 4 comes what the search has already learnt: once an array declared in
+`model.h5` was found in another file of the folder, the next ones are asked of that
+file first. The folder is listed once, and again only when it changes. A file of place
+5 is opened only when it can be a data file: by its extension or by the HDF5 signature,
+or because another registered format accepts it.
 
 Three details:
 
@@ -102,6 +108,9 @@ what it did:
   `/resqml22/…/values` is in none of the 0 candidate file(s) for `model.h5`; offered by the caller and not found on disk: `typo.h5`
   ```
 
+  A file that is there and does not open (damaged, held by another program) is said
+  apart, with the reason: it is not a file that does not hold the array.
+
   `arrays` still exits 0 when some arrays could not be read. A script that needs
   the arrays to be there should ask `energyml h5`, which exits 1 when a file is
   not found.
@@ -113,10 +122,27 @@ energyml h5 model.epc                  # where each array's numbers really are
 energyml h5 model.epc --fix fixed.epc  # write the answer into a package
 ```
 
-`h5` prints one line per file the package names, with the file that was found
-for it and why, or `NOT FOUND`, and exits 1 when a file is not found. `--fix`
-writes a package whose declarations name the files the search found, so that
-the next reader does not pay for the search again.
+`h5` prints, for each file name the package declares, one line per file its arrays
+were found in and why, `NOT FOUND` with the number of arrays that are in no file, the
+files that could not be opened, and the other files of the folder that hold the same
+arrays. It exits 1 when an array is in no file. `--fix` writes a package whose
+declarations name the files the search found, so that the next reader does not pay for
+the search again. The data files are never changed.
+
+What `--fix` writes ([ADR 0059](adr/0059-the-name-of-a-data-file-is-relative-and-each-array-has-its-own.md)):
+
+- **Each array names its own file**, when the arrays of one name are in two. An
+  external part reference (`EpcExternalPartReference`) names one file: if its arrays are in two, the
+  fix is refused.
+- **A name relative to the folder of the package**: `model.h5`, `data/model.h5`. A file
+  outside that folder keeps its old name in the package, and the command says so;
+  `--outside` writes a path that climbs (`../data/x.h5`) on the same volume, an absolute
+  one otherwise. A file on another machine is never named: the name would not be
+  followed.
+- **No guess**: when several files of the folder hold the same arrays, the fix is
+  refused and names them. Designate one with `--h5 model.h5=PATH`.
+
+A refusal changes nothing at all.
 
 To rename on purpose, use `energyml rename`, which changes the fields, the
 relationships and the file together.
@@ -147,6 +173,12 @@ refuses by name; it never reads the whole dataset once per part.
   not on disk.
 - `EpcStore::resolve_array(location)` says, for one array, which file holds it
   and what put that file in the search.
+- `EpcStore::array_pointers(progress, cancel)` lists every array pointer in one pass.
+  The functions of `energyml_storage::repair` take that list: `survey_of` (what
+  `energyml h5` prints), `probe` (how many arrays a file holds, before designating it),
+  `plan_of`, then `apply`, and `revert` to undo it.
+- `EpcStore::forget_data_files()` is "try again": the search starts afresh. Designating
+  a file does it.
 
 Which file was read is a fact the library knows and a face tells: the library
 has no terminal. See also [Troubleshooting](troubleshooting.md) for the symptom

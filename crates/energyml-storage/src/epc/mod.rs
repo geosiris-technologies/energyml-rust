@@ -31,6 +31,7 @@
 mod contained_read;
 mod contents;
 pub mod core_props;
+mod data_files;
 pub mod header;
 pub mod media;
 pub mod overlay;
@@ -57,12 +58,15 @@ use crate::backend::{ArrayDeparture, Origin};
 use crate::graph::same_qualified_type;
 use energyml_core::value::Reflect;
 
-use crate::array::{ArrayData, ArrayLocation, ArrayMetadata, ByteOrder, ProxyResolver};
+use crate::array::{
+    ArrayData, ArrayLocation, ArrayMetadata, ArrayPointer, ArrayPointers, ByteOrder, ProxyResolver,
+};
 use crate::error::{Diagnostic, Error, ExternalDataReason, Result};
 use crate::resource::{Dataspace, ObjectHeader, ObjectSummary, Relationship};
 use crate::storage::{Contents, EnergymlStorage, LocalPackage};
 
 use contents::ContainedIndex;
+pub(crate) use data_files::Located;
 use overlay::{Change, Overlay, SavePolicy};
 use package::{Package, ReadSeek};
 use revision::What;
@@ -334,11 +338,9 @@ pub struct EpcStore {
     /// (the dataset is in the sentence), where a person wants one line per
     /// fallback. See [`EpcStore::array_departures`].
     departures: Mutex<DepartureLog>,
-    /// Which file each `(declared name, dataset)` pair was actually found in.
-    ///
-    /// The search opens files to ask what they hold; without this, a package
-    /// with a thousand arrays would pay for that a thousand times.
-    array_files: Mutex<HashMap<(String, String), std::path::PathBuf>>,
+    /// What the searches have learnt of the data files on the disk, so that a
+    /// package with a thousand arrays does not pay for it a thousand times.
+    found: Mutex<data_files::Found>,
     /// The `(declared name, file)` pairs already reported as read through the
     /// decoded name, so that the note is made once and not looked for again.
     decoded_noted: Mutex<std::collections::HashSet<(String, std::path::PathBuf)>>,
@@ -547,7 +549,7 @@ impl EpcStore {
         let mut store = Self::from_reader_as(Box::new(file), name, registry, dataspace)?;
         // An array pointer names its file with a bare name, and the
         // specification says the file sits beside the package (§3.2.3).
-        if let Some(folder) = path.parent() {
+        if let Some(folder) = crate::backend::folder_of(path) {
             store.external.set_root(folder);
         }
         store.path = Some(path.to_path_buf());
@@ -598,7 +600,7 @@ impl EpcStore {
             by_uuid: HashMap::new(),
             diagnostics: Mutex::new(diagnostics),
             departures: Mutex::new(DepartureLog::new()),
-            array_files: Mutex::new(HashMap::new()),
+            found: Mutex::default(),
             decoded_noted: Mutex::new(std::collections::HashSet::new()),
             external_resources: Mutex::new(HashMap::new()),
             external_files: OnceLock::new(),
@@ -2133,6 +2135,50 @@ impl EpcStore {
         crate::array::locate_with(object, &resolver)
     }
 
+    /// Every array pointer of the package, in **one pass** over its objects: the
+    /// object, the field, the file the package names, the path inside it, and the
+    /// proxy it goes through.
+    ///
+    /// Each pointer goes through [`EpcStore::arrays_of`], the resolution a read
+    /// uses. One whose file cannot be told is there too, its file name empty
+    /// ([`ArrayLocation::is_resolved`] says so), and an object that cannot be read
+    /// is listed with the reason: an answer about every pointer must say which ones
+    /// it could not see.
+    ///
+    /// `progress` receives how many objects are done and how many there are;
+    /// `cancel` is asked before each object, and `None` is the answer of a pass
+    /// that was cancelled. No data file is opened.
+    pub fn array_pointers(
+        &self,
+        progress: &mut dyn FnMut(usize, usize),
+        cancel: &dyn Fn() -> bool,
+    ) -> Option<ArrayPointers> {
+        let objects = self.resources();
+        let mut out = ArrayPointers::default();
+        for (done, summary) in objects.iter().enumerate() {
+            if cancel() {
+                return None;
+            }
+            progress(done, objects.len());
+            match self.get_object(&summary.uri) {
+                Ok(object) => {
+                    let uuid = summary.uuid.to_ascii_lowercase();
+                    out.pointers
+                        .extend(self.arrays_of(object.as_reflect()).into_iter().map(|location| {
+                            ArrayPointer {
+                                object: summary.uri.clone(),
+                                uuid: uuid.clone(),
+                                location,
+                            }
+                        }));
+                }
+                Err(why) => out.unread.push((summary.uri.clone(), why.to_string())),
+            }
+        }
+        progress(objects.len(), objects.len());
+        Some(out)
+    }
+
     /// Shape and element type of an array, without reading it - ETP protocol 9,
     /// `GetDataArrayMetadata`.
     ///
@@ -2489,185 +2535,14 @@ impl EpcStore {
         ))
     }
 
-    /// Which file actually holds this array - by opening candidates and asking.
-    ///
-    /// **The content decides, not the name.** The document's name is tried
-    /// first because it is usually right, but a candidate that exists and does
-    /// not hold the dataset steps aside for the next one rather than failing
-    /// the read - see [`ExternalFiles::candidates`] for the order and
-    /// [`Origin`] for why each place is in it.
-    ///
-    /// That is what makes a renamed pair readable. Someone who renames
-    /// `model.epc` and `model.h5` to `model_final.*` has not lost a number;
-    /// they have broken a string, and every array they own is still sitting
-    /// next to the package. Refusing them over the string is refusing to read
-    /// data that is present.
-    ///
-    /// Every departure from what the document named is recorded. Being
-    /// permissive is a trade - the name is also what stops a package reading
-    /// somebody else's file - and it is paid for by saying so, once per array
-    /// pointer, with what was asked for and what was used instead.
-    ///
-    /// [`ExternalFiles::candidates`]: crate::backend::ExternalFiles::candidates
-    /// [`Origin`]: crate::backend::Origin
+    /// Which file actually holds this array, and what reads it: the search of
+    /// [`data_files`], without the reason.
     fn search_array_file(
         &self,
         location: &ArrayLocation,
     ) -> Result<(&dyn crate::backend::ArrayBackend, std::path::PathBuf)> {
         let (backend, resolution) = self.search_array(location)?;
         Ok((backend, resolution.path))
-    }
-
-    /// The same search, keeping **why** the answer was chosen.
-    ///
-    /// What [`EpcStore::resolve_array`] hands a caller that is about to tell a
-    /// person where their numbers came from, or to write the answer back into
-    /// the package.
-    fn search_array(
-        &self,
-        location: &ArrayLocation,
-    ) -> Result<(&dyn crate::backend::ArrayBackend, Resolution)> {
-        let declared = self.resolved_file(location).unwrap_or_default();
-        let dataset = location.path_in_file.clone();
-        let candidates = self.external.candidates(&declared, self.path.as_deref());
-
-        let mut opened = 0usize;
-        let mut no_backend: Option<Error> = None;
-        // A file that has the path and leads to another file instead of holding the
-        // values: the search goes on, and this is the answer when nobody has them.
-        let mut elsewhere: Option<Error> = None;
-        for candidate in &candidates {
-            // A file no backend reads is not a candidate at all: no format, no
-            // question to ask it. The reason is kept: if *no* candidate ever
-            // produced a backend, the answer is "nothing here reads this
-            // format", not "the file is missing".
-            let backend = match self.backends.find(location, &candidate.path) {
-                Ok(backend) => backend,
-                Err(why) => {
-                    no_backend.get_or_insert(why);
-                    continue;
-                }
-            };
-            // The question. An empty dataset path asks nothing, and existence
-            // is a test the candidate list has already applied.
-            if !dataset.is_empty() {
-                opened += 1;
-                if let Err(why) = backend.metadata(&candidate.path, &dataset) {
-                    if matches!(
-                        why,
-                        Error::ExternalData {
-                            reason: ExternalDataReason::RefusedReference { .. },
-                            ..
-                        }
-                    ) {
-                        self.record(Diagnostic::warning(&location.field_path, why.to_string()));
-                        elsewhere.get_or_insert(why);
-                    }
-                    continue;
-                }
-            }
-
-            self.note_decoded_name(location, &declared, candidate.origin, &candidate.path);
-            self.note_refused_name(&declared, Some(candidate.origin));
-            if candidate.origin.is_a_departure() {
-                self.departures
-                    .lock()
-                    .expect("the departures lock is never held across a panic")
-                    .entry((declared.clone(), candidate.path.clone()))
-                    .or_insert_with(|| (candidate.origin, BTreeSet::new()))
-                    .1
-                    .insert(dataset.clone());
-                self.record(Diagnostic::warning(
-                    &location.field_path,
-                    match declared.is_empty() {
-                        true => format!(
-                            "no part, relationship or declaration names the file holding this \
-                             array; found `{}` - {} - which holds `{dataset}`",
-                            candidate.path.display(),
-                            candidate.origin.describe()
-                        ),
-                        false => format!(
-                            "the array names `{declared}`, which does not hold `{dataset}`; \
-                             read from `{}` instead - {}",
-                            candidate.path.display(),
-                            candidate.origin.describe()
-                        ),
-                    },
-                ));
-            }
-            self.remember(&declared, &dataset, &candidate.path);
-            return Ok((
-                backend,
-                Resolution {
-                    declared: declared.clone(),
-                    path: candidate.path.clone(),
-                    origin: candidate.origin,
-                },
-            ));
-        }
-
-        if let Some(why) = elsewhere {
-            self.note_refused_name(&declared, None);
-            return Err(why);
-        }
-
-        // Nothing held it. The message says how hard it looked, because "file
-        // missing" over a folder full of files is the least useful thing this
-        // could say.
-        //
-        // **Kept, not just logged.** This used to go only into the diagnostic
-        // log, a separate channel a caller may never read; the error itself
-        // carried nothing past "file not found", which is what a viewer showed
-        // next to an object whose file was open on disk under a name the
-        // package's own relationships did not use. The detail now rides on the
-        // error's `location` too, the way the wasm backend already keeps what
-        // the browser said. The
-        // *reason* stays [`ExternalDataReason::FileMissing`] (or `RefusedName`,
-        // for a name that was not followed), because that is
-        // what tells the caller to try another candidate or ask for the file;
-        // only the display string carries the how-hard-it-looked detail.
-        // A path the caller offered that is not on disk never reached the
-        // candidates, so "0 candidate file(s)" would hide the one thing they
-        // most need to hear: that the file they pointed at is not there.
-        let not_found = self.external.missing_offers();
-        let not_found = if not_found.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "; offered by the caller and not found on disk: {}",
-                not_found
-                    .iter()
-                    .map(|path| format!("`{}`", path.display()))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
-        let detail = match (opened, &no_backend) {
-            // Zero opens *and* no backend anywhere: the search never asked a
-            // question, it had nothing to ask it with.
-            (0, Some(_)) => format!(
-                "`{dataset}` was not looked for: no backend in this build reads {}",
-                location.mime.as_deref().unwrap_or("this format")
-            ),
-            (0, None) => format!(
-                "`{dataset}` is in none of the {} candidate file(s) for `{declared}`{not_found}",
-                candidates.len()
-            ),
-            (n, _) => format!(
-                "`{dataset}` is in none of the {} candidate file(s) for `{declared}`; \
-                 {n} of them were opened and did not hold it{not_found}",
-                candidates.len()
-            ),
-        };
-        self.note_refused_name(&declared, None);
-        self.record(Diagnostic::warning(&location.field_path, detail.clone()));
-        Err(missing_or_unsupported(
-            location,
-            &declared,
-            &self.backends,
-            no_backend,
-            Some(&detail),
-        ))
     }
 
     /// Where an array's numbers actually are, and why there.
@@ -2712,22 +2587,6 @@ impl EpcStore {
         act(backend, &path)
     }
 
-    /// What the search settled on for this pair last time.
-    fn remembered(&self, declared: &str, dataset: &str) -> Option<std::path::PathBuf> {
-        self.array_files
-            .lock()
-            .expect("the resolved-file lock is never held across a panic")
-            .get(&(declared.to_string(), dataset.to_string()))
-            .cloned()
-    }
-
-    fn remember(&self, declared: &str, dataset: &str, path: &std::path::Path) {
-        self.array_files
-            .lock()
-            .expect("the resolved-file lock is never held across a panic")
-            .insert((declared.to_string(), dataset.to_string()), path.to_path_buf());
-    }
-
     /// The external file the package's own name suggests: `model.epc` →
     /// `model.h5`, when that file exists.
     ///
@@ -2736,8 +2595,7 @@ impl EpcStore {
     /// instead of files. It is never preferred to anything the package says,
     /// and using it is always recorded.
     fn companion_name(&self) -> Option<String> {
-        let path = self.path.as_deref()?;
-        let companion = path.with_extension("h5");
+        let companion = crate::backend::companion_of(self.path.as_deref()?)?;
         if !companion.exists() {
             return None;
         }
@@ -2749,7 +2607,12 @@ impl EpcStore {
     ///
     /// A cloud service has neither the right names nor a disk, and a package
     /// moved after export names files that are no longer there.
+    ///
+    /// Asking for this **forgets what the searches found**
+    /// ([`EpcStore::forget_data_files`]): the caller is about to say where files
+    /// are, and what they say comes first.
     pub fn external_files_mut(&mut self) -> &mut crate::backend::ExternalFiles {
+        self.forget_data_files();
         &mut self.external
     }
 
@@ -2768,6 +2631,8 @@ impl EpcStore {
     /// CSV or Parquet will arrive the same way.
     pub fn add_array_backend(&mut self, backend: Box<dyn crate::backend::ArrayBackend>) {
         self.backends.push(backend);
+        // A backend more may read files the others left out.
+        self.forget_data_files();
     }
 
     /// The file an [`EpcExternalPartReference`] stands for, from its `.rels`.
@@ -3050,6 +2915,19 @@ impl EpcStore {
         self.overlay.journal().note_renamed(proxy_uuid, &file_name);
         self.declared_files
             .insert(proxy_uuid.to_ascii_lowercase(), file_name);
+    }
+
+    /// Set, or take back with `None`, what this session declares of one uuid: the
+    /// exact undoing of [`EpcStore::register_external_file`], for a repair that is
+    /// reverted. Taken back, the `.rels` of the archive speak again.
+    pub(crate) fn set_declared_file(&mut self, uuid: &str, file: Option<String>) {
+        let Some(file) = file else {
+            self.declared_files.remove(&uuid.to_ascii_lowercase());
+            let again = self.external_file_of(uuid).unwrap_or_default();
+            self.overlay.journal().note_renamed(uuid, &again);
+            return;
+        };
+        self.register_external_file(uuid, file);
     }
 
     /// The external files this session declared, as opposed to found.

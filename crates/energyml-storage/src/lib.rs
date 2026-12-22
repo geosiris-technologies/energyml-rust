@@ -84,6 +84,8 @@ mod contract_support;
 /// WITSML model written from the ETP 1.2 specification and the XSD.
 #[cfg(feature = "contract")]
 pub mod contract_witsml;
+/// The name a package gives a data file: relative to its folder.
+mod data_name;
 pub mod dataspaces;
 pub mod epc;
 pub mod error;
@@ -111,8 +113,8 @@ pub mod window;
 pub mod write;
 
 pub use array::{
-    ArrayBuffer, ArrayData, ArrayLocation, ArrayMetadata, ArrayValues, NoProxies, ProxyResolver, ProxyTarget,
-    Resolution,
+    ArrayBuffer, ArrayData, ArrayLocation, ArrayMetadata, ArrayPointer, ArrayPointers, ArrayValues,
+    NoProxies, ProxyResolver, ProxyTarget, Resolution,
 };
 pub use backend::{ArrayBackend, ArrayDeparture, Backends, Candidate, ExternalFiles, Origin};
 pub use capabilities::{Capabilities, EdgeKindCoverage, StoreTimes};

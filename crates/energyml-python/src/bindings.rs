@@ -431,8 +431,7 @@ impl PyEpc {
 
     /// Write the declared file names down in `out` (`energyml h5 --fix`).
     ///
-    /// Returns `None` when every array already names the file it is in
-    /// (nothing is written), else `{renamed, declarations, diagnostics,
+    /// Returns `None` when no name could be corrected (nothing is written), else `{renamed, declarations, diagnostics,
     /// before, lost}`: `renamed` is a list of `(declared, now)` and `lost` is
     /// the verdict read back from the written package - non-zero means the
     /// repair did not repair.

@@ -72,7 +72,9 @@ A pre-release drop and its release are indistinguishable on the wire (same names
 
 **The path inside an external file is opaque** - never parse, split, validate or infer a uuid from it. A leading `/` is the one exception, and only as the marker of the WITSML channel-data form (an extension beyond WITSML 2.1 that stores channel rows as a dataset); that form is recognised by syntax in one function, and `array::locate` finds it so every walk (cut, copy, import, rename, prefetch) carries it.
 
-**External files are found by content, not by name** - candidates are tried in order (pinned, offered, declared, companion, neighbour) and each is asked whether it holds the dataset; a candidate that exists and does not hold it steps aside. Every departure from the declared name is a diagnostic.
+**External files are found by content, not by name** - candidates are tried in order (pinned, offered, declared, companion, neighbour) and each is asked whether it holds the dataset; a candidate that exists and does not hold it steps aside. Every departure from the declared name is a diagnostic. What was learnt is kept per store (`epc/data_files.rs`): the file of each dataset, the files of each declared name, the listing of the folder while its modification time holds; a designated file or a vanished one drops it.
+
+**Writing the answer down is a plan, then a change that can be undone** (`repair.rs`, ADR-0059) - one pass over the objects (`array_pointers`), then each question takes that list and asks the files one after the other, never one array after the other. A file that does not open is said apart from one that does not hold the dataset.
 
 **An `.h5` is opened once, and trusted only while unchanged** - a cached handle is valid while the file's modification time and length are what they were at open: serving data the file *used to* hold is a correctness bug. The cache is bounded (file-descriptor limits), evicted before any write, and `close_cached_files()` exists because an open handle makes a rename fail on Windows.
 

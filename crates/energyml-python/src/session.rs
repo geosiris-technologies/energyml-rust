@@ -969,8 +969,9 @@ impl Package {
     /// name is rewritten to the name of the file found.
     ///
     /// The survey, the rewrite and the verdict are
-    /// `energyml_storage::repair`'s; this converts. `None` when every array
-    /// already names the file it is in (nothing is written). The written
+    /// `energyml_storage::repair`'s; this converts. `None` when no name could be
+    /// corrected (nothing is written): every array names the file it is in, or the
+    /// file was not found or is outside the folder of the package. The written
     /// package is reopened and counted, and `lost` carries the verdict.
     pub fn repair_arrays(&mut self, out: impl AsRef<Path>) -> Result<Option<ArraysRepaired>, String> {
         let out = out.as_ref();

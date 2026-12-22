@@ -238,12 +238,14 @@ files = pkg.array_files()                 # what `energyml h5` prints; changes n
 # [{"declared": "survey.h5", "pointers": 12, "found": {"path": ..., "origin": ..., "agrees": False},
 #   "example": "/RESQML/...", "proxies": [...]}, ...]   ("found" is None when the search failed)
 pkg.pin_data_file("survey.h5", "/data/dataset_7.dat")   # say where a missing file is, then ask again
-done = pkg.repair_arrays("fixed.epc")     # what `energyml h5 --fix` does; None = nothing to fix
+done = pkg.repair_arrays("fixed.epc")     # what `energyml h5 --fix` does; None = nothing was rewritten
 print(done["renamed"], done["declarations"], done["lost"])
 ```
 
 The bridge carries no logic of its own: the survey, the rewrite and the verdict
-are `energyml_storage::repair`'s, the same ones the command line uses. `lost` is
+are `energyml_storage::repair`'s, the same ones the command line uses. An error names
+what is refused: several files that hold the same arrays, or arrays of one proxy in two
+files. A file that is outside the folder of the package keeps its old name. `lost` is
 read back from the written package; non-zero means the repair did not repair
 (the package uses an `externalResource` relationship the writer does not
 reproduce).

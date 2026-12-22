@@ -108,6 +108,27 @@ pub trait ArrayBackend: Send + Sync {
         out: &mut ArrayBuffer<'_>,
     ) -> Result<ArrayMetadata>;
 
+    /// Whether a file **nobody named** is worth asking: another file of the
+    /// package's folder, met by the search.
+    ///
+    /// The MIME type of the pointer says nothing of such a file, so a backend
+    /// judges it by what it is. The default is yes, so that no file a backend
+    /// could read is left out; HDF5 answers by the extension, then by the
+    /// signature. Asked once per file, not once per array.
+    fn recognises(&self, _file: &Path) -> bool {
+        true
+    }
+
+    /// Whether the file opens at all, whatever it holds; the reason when it does
+    /// not.
+    ///
+    /// What tells "this file does not hold the dataset" from "this file could not
+    /// be opened": damaged, or held by another program. The default says yes, for
+    /// a backend that has nothing to open.
+    fn opens(&self, _file: &Path) -> Result<()> {
+        Ok(())
+    }
+
     /// Which end of a multi-byte number this dataset writes first, when the
     /// backend can say and the width makes the question meaningful.
     ///
@@ -246,7 +267,8 @@ pub enum Origin {
     /// Another file in the package's folder.
     ///
     /// The permissive tail, and the one that rescues a renamed pair. Tried in a
-    /// stable order so that two runs over the same folder agree.
+    /// stable order so that two runs over the same folder agree: the `.h5` and
+    /// `.hdf5` files first, then the others, each by name.
     Neighbour,
 }
 
@@ -524,35 +546,63 @@ impl ExternalFiles {
         }
 
         // 4. The package's own name with the other extension.
-        if let Some(package) = package {
-            push(Origin::Companion, package.with_extension("h5"), &mut chosen);
+        if let Some(path) = package.and_then(companion_of) {
+            push(Origin::Companion, path, &mut chosen);
         }
 
-        // 5. Everything else in the folder, in a stable order. Not filtered by
-        //    extension - choosing a backend is the caller's job and it does it
-        //    better, since a file named without one may still declare a MIME
-        //    type - except for the one kind that is never an array file: a
-        //    **package**. A folder holding two `.epc` files is the ordinary
-        //    case, and offering one as a place to look for the other's numbers
-        //    can only waste an open and confuse a message.
-        if let Some(root) = &self.root
-            && let Ok(entries) = std::fs::read_dir(root)
-        {
-            let mut neighbours: Vec<PathBuf> = entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_file())
-                .filter(|path| Some(path.as_path()) != package)
-                .filter(|path| !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("epc")))
-                .collect();
-            neighbours.sort();
-            for path in neighbours {
-                // `is_file` above has already found it on the disk.
-                chosen.add(Origin::Neighbour, path);
-            }
+        // 5. Everything else in the folder.
+        for path in self.neighbours() {
+            // Listed, so already found on the disk.
+            chosen.add(Origin::Neighbour, path);
         }
 
         chosen.list
+    }
+
+    /// The other files of the package's folder, in a stable order: the `.h5` and
+    /// `.hdf5` files first, then the rest, each by name.
+    ///
+    /// **Reads the folder**, so a store keeps the answer. Not filtered by
+    /// extension - whether a file can be read is a backend's to say
+    /// ([`ArrayBackend::recognises`]) - except for the one kind that is never an
+    /// array file: a **package**. A folder holding two `.epc` files is the
+    /// ordinary case, and offering one as a place to look for the other's numbers
+    /// can only waste an open and confuse a message.
+    pub(crate) fn neighbours(&self) -> Vec<PathBuf> {
+        let Some(entries) = self.root.as_ref().and_then(|root| std::fs::read_dir(root).ok()) else {
+            return Vec::new();
+        };
+        let mut neighbours: Vec<PathBuf> = entries
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file())
+            .filter(|path| !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("epc")))
+            .collect();
+        neighbours.sort_by(|a, b| (!has_hdf5_extension(a), a).cmp(&(!has_hdf5_extension(b), b)));
+        neighbours
+    }
+
+    /// Whether a name written in the package leads **by itself** to this file:
+    /// the name as written, or with its percent-escapes undone, from the folder of
+    /// the package. Neither what the caller pinned nor the last segment alone
+    /// counts: those are what a more helpful reader finds, not what the name says.
+    pub(crate) fn leads_to(&self, name: &str, file: &Path) -> bool {
+        if self.is_virtual() {
+            // No path here, only names, and a name is looked up by its last segment.
+            return bare_name(name) == bare_name(&file.to_string_lossy());
+        }
+        if name.is_empty() || external_name::refusal(name).is_some() {
+            return false;
+        }
+        [Some(name.to_string()), decoded_name(name)]
+            .into_iter()
+            .flatten()
+            .filter_map(|text| match Path::new(&text).is_absolute() {
+                true => Some(PathBuf::from(text)),
+                false => self.root.as_ref().map(|root| root.join(text)),
+            })
+            .find(|path| on_disk(path))
+            .is_some_and(|path| path == file || crate::extract::same_file(&path, file))
     }
 
     /// The folder relative names resolve against.
@@ -761,6 +811,19 @@ impl Backends {
         self
     }
 
+    /// Which backend can read a file nobody named, by its rank here: one that
+    /// handles it and [recognises][ArrayBackend::recognises] it.
+    pub(crate) fn reader_of_unnamed(&self, mime: Option<&str>, file: &Path) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|backend| backend.handles(mime, file) && backend.recognises(file))
+    }
+
+    /// The backend of this rank.
+    pub(crate) fn at(&self, rank: usize) -> Option<&dyn ArrayBackend> {
+        self.entries.get(rank).map(|backend| backend.as_ref())
+    }
+
     /// Whether anything at all can read an array.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -785,6 +848,29 @@ impl Backends {
 /// Whether a path exists: the one question the lookup asks of the disk.
 fn on_disk(path: &Path) -> bool {
     path.exists()
+}
+
+/// The folder a package is in, `.` for a package named by a bare relative name:
+/// `Path::parent` answers an empty path there, which no folder listing accepts.
+pub(crate) fn folder_of(package: &Path) -> Option<&Path> {
+    package
+        .parent()
+        .map(|folder| match folder.as_os_str().is_empty() {
+            true => Path::new("."),
+            false => folder,
+        })
+}
+
+/// The file beside a package that carries its name: `model.epc` gives `model.h5`.
+pub(crate) fn companion_of(package: &Path) -> Option<PathBuf> {
+    let beside = folder_of(package)?.join(package.file_name()?);
+    Some(beside.with_extension("h5"))
+}
+
+/// Whether a file is called like an HDF5 file.
+pub(crate) fn has_hdf5_extension(file: &Path) -> bool {
+    file.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("h5") || e.eq_ignore_ascii_case("hdf5"))
 }
 
 /// The last segment of a file name written with either separator.
@@ -833,6 +919,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("a temporary folder");
         dir
+    }
+
+    #[test]
+    fn a_package_named_by_a_bare_name_is_in_the_current_folder() {
+        assert_eq!(folder_of(Path::new("model.epc")), Some(Path::new(".")));
+        assert_eq!(folder_of(Path::new("data/model.epc")), Some(Path::new("data")));
+        assert_eq!(
+            companion_of(Path::new("model.epc")),
+            Some(Path::new(".").join("model.h5"))
+        );
+        // Break it: return the empty parent as it is.
+    }
+
+    #[test]
+    fn the_data_files_of_the_folder_come_before_the_others() {
+        let dir = folder("order");
+        for name in ["a.txt", "b.HDF5", "c.h5", "d.epc", "z.h5"] {
+            std::fs::write(dir.join(name), b"x").unwrap();
+        }
+        let files = ExternalFiles::with_root(&dir);
+        let expected: Vec<PathBuf> = ["b.HDF5", "c.h5", "z.h5", "a.txt"]
+            .iter()
+            .map(|name| dir.join(name))
+            .collect();
+        assert_eq!(files.neighbours(), expected);
+        // Break it: sort by name only.
+    }
+
+    #[test]
+    fn a_name_leads_to_a_file_by_itself_or_not_at_all() {
+        let dir = folder("leads");
+        let sub = dir.join("data");
+        std::fs::create_dir_all(&sub).unwrap();
+        for file in [dir.join("x.h5"), sub.join("x.h5"), sub.join("A B.h5")] {
+            std::fs::write(file, b"x").unwrap();
+        }
+        let mut files = ExternalFiles::with_root(&dir);
+        assert!(files.leads_to("data/x.h5", &sub.join("x.h5")));
+        assert!(files.leads_to("data/A%20B.h5", &sub.join("A B.h5")));
+        assert!(files.leads_to("data/../x.h5", &dir.join("x.h5")));
+        // Found by the last segment alone, by nobody else.
+        assert!(!files.leads_to("old/x.h5", &dir.join("x.h5")));
+        assert!(!files.leads_to("//server.invalid/share/x.h5", &dir.join("x.h5")));
+        // What the caller pins is not what the name says.
+        files.set("data/x.h5", dir.join("x.h5"));
+        assert!(!files.leads_to("data/x.h5", &dir.join("x.h5")));
+        // Break it: answer by `resolve`.
     }
 
     #[test]

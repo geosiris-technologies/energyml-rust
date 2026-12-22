@@ -36,6 +36,7 @@ mod cli_reference;
 mod create;
 pub mod external;
 mod galaxy;
+mod h5;
 mod import;
 mod layers;
 mod profile;
@@ -163,7 +164,7 @@ enum Command {
     /// Export the reference graph, for something else to draw.
     Graph(GraphArgs),
     /// Say where each array's numbers really are, and fix the package to agree.
-    H5(H5Args),
+    H5(h5::H5Args),
     /// Correct the schema version a package's parts declare, without reading
     /// what they hold.
     Relabel(RelabelArgs),
@@ -270,26 +271,6 @@ struct RelabelArgs {
     /// and the command reports what it would change.
     #[arg(short, long, value_name = "FILE")]
     out: Option<PathBuf>,
-}
-
-#[derive(clap::Args)]
-struct H5Args {
-    /// The EPC file.
-    file: PathBuf,
-    /// Write a package whose declarations name the files the search found.
-    ///
-    /// The point of the whole exercise: a package that has been renamed reads
-    /// anyway, but every reader after you pays for the search. This writes the
-    /// answer down once.
-    #[arg(long, value_name = "OUT.epc")]
-    fix: Option<PathBuf>,
-    /// Ask for a path for every file the search could not find.
-    ///
-    /// Off by default so the command is usable in a script. With it, anything
-    /// still missing is asked for by name, once, and what you type is used for
-    /// the rest of the run.
-    #[arg(long)]
-    interactive: bool,
 }
 
 #[derive(Parser)]
@@ -775,7 +756,7 @@ fn try_run() -> Result<ExitCode> {
         Command::Docs(args) => docs(args).map(|()| ExitCode::SUCCESS),
         Command::Repair(args) => repair(args, modes.clone()),
         Command::Graph(args) => graph_command(args, modes.clone()).map(|()| ExitCode::SUCCESS),
-        Command::H5(args) => h5_command(args, modes.clone()),
+        Command::H5(args) => h5::run(args, modes.clone()),
         Command::Relabel(args) => relabel(args, modes.clone()),
         Command::Extract(args) => extract_command(args, modes.clone()),
         Command::Rename(args) => rename_command(args, modes.clone()),
@@ -2983,131 +2964,6 @@ fn graph_command(args: GraphArgs, modes: Modes) -> Result<()> {
         );
     }
     Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// h5
-// ---------------------------------------------------------------------------
-
-/// Where each array's numbers really are, and - with `--fix` - a package that
-/// says so.
-///
-/// The reading side is permissive on purpose: a renamed package still reads,
-/// because the search opens the files beside it and asks which one holds the
-/// dataset. That is the right behaviour and it has a cost - **every reader
-/// pays for the search, every time**, and every reader that is not this one
-/// simply fails. So this command exists to write the answer down: run it once
-/// after renaming, and the package is ordinary again.
-///
-/// It is also the answer to "which file is this reading, actually", which is a
-/// question a permissive reader has a duty to be able to answer plainly.
-fn h5_command(args: H5Args, modes: Modes) -> Result<ExitCode> {
-    let mut store = open(&args.file, &modes)?;
-    store.answers_itself();
-
-    // The survey, the rewrite and the verdict are the library's
-    // (`energyml_storage::repair`); this face asks, prints and chooses the exit code.
-    let mut rows = energyml_storage::repair::survey(&store);
-
-    if rows.is_empty() {
-        println!("no external array in this package");
-        return Ok(ExitCode::SUCCESS);
-    }
-
-    let mut missing: Vec<String> = Vec::new();
-    for (declared, row) in &rows {
-        let name = if declared.is_empty() {
-            "(unnamed)"
-        } else {
-            declared
-        };
-        match &row.found {
-            Some(found) if found.agrees() => {
-                println!("{name}  {} pointer(s)  → {}", row.pointers, found.path.display());
-            }
-            Some(found) => {
-                println!(
-                    "{name}  {} pointer(s)  → {}  [{}]",
-                    row.pointers,
-                    found.path.display(),
-                    found.origin.describe()
-                );
-            }
-            None => {
-                println!(
-                    "{name}  {} pointer(s)  → NOT FOUND  (looking for `{}`)",
-                    row.pointers, row.example
-                );
-                missing.push(declared.clone());
-            }
-        }
-    }
-
-    // Anything still missing, asked for by name - once, and reused for the
-    // rest of the run.
-    if args.interactive && !missing.is_empty() {
-        use std::io::Write;
-        for declared in &missing {
-            let name = if declared.is_empty() {
-                "(unnamed)"
-            } else {
-                declared
-            };
-            print!("path for `{name}` (blank to skip): ");
-            std::io::stdout().flush().ok();
-            let mut line = String::new();
-            if std::io::stdin().read_line(&mut line).is_err() {
-                break;
-            }
-            let path = line.trim();
-            if path.is_empty() {
-                continue;
-            }
-            store.external_files_mut().set(declared.clone(), path);
-        }
-        // Ask again, now that the caller has said where things are.
-        energyml_storage::repair::resolve_again(&store, &mut rows);
-    }
-
-    let Some(out) = args.fix else {
-        let unresolved = rows.values().filter(|row| row.found.is_none()).count();
-        return Ok(match unresolved {
-            0 => ExitCode::SUCCESS,
-            _ => ExitCode::from(1),
-        });
-    };
-
-    // Writing the answer down: the library rewrites both places a file name
-    // lives in, saves, reopens the result and counts.
-    let Some(fixed) = energyml_storage::repair::fix(&mut store, &rows, &out)? else {
-        println!("nothing to fix: every array names the file it is in");
-        return Ok(ExitCode::SUCCESS);
-    };
-    for (declared, name) in &fixed.renamed {
-        println!("`{declared}` → `{name}`");
-    }
-    for diagnostic in &fixed.diagnostics {
-        eprintln!("  [{:?}] {}", diagnostic.severity, diagnostic.message);
-    }
-    println!(
-        "{} declaration(s) rewritten → {}",
-        fixed.declarations,
-        out.display()
-    );
-    let written = open(&out, &modes)?;
-    let lost = fixed.lost(&written);
-    if lost > 0 {
-        eprintln!(
-            "warning: {} array pointer(s) named a file before and name none now (was {}). \
-             The package used an `externalResource` relationship the writer does not reproduce; \
-             `{}` still reads, because the search finds the file, but another tool may not.",
-            lost,
-            fixed.before,
-            out.display()
-        );
-        return Ok(ExitCode::from(1));
-    }
-    Ok(ExitCode::SUCCESS)
 }
 
 // ---------------------------------------------------------------------------
