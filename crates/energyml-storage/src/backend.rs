@@ -50,12 +50,21 @@
 //! deliberate trade. It is paid for by saying so: every resolution that departs
 //! from what the document wrote becomes a diagnostic naming what was asked for,
 //! what was used, and why.
+//!
+//! # Not every name is followed
+//!
+//! A name written in the document may point to another machine or to a device,
+//! and testing such a path is already reaching it. Those names never touch the
+//! file system ([`crate::external_name`], ADR-0057): only their last segment is
+//! looked for, beside the package. What the caller pins or offers, and the
+//! folder of the package, are the caller's word and are used as given.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::array::{ArrayBuffer, ArrayData, ArrayLocation, ArrayMetadata, ByteOrder};
 use crate::error::{Error, ExternalDataReason, Result};
+use crate::external_name;
 
 /// Reads arrays out of one kind of external file.
 ///
@@ -420,7 +429,7 @@ impl ExternalFiles {
     /// [`Origin::Companion`] is derived from and what is excluded from
     /// [`Origin::Neighbour`].
     pub fn candidates(&self, declared: &str, package: Option<&Path>) -> Vec<Candidate> {
-        self.gather(declared, package, true)
+        self.gather(declared, package, true, &on_disk)
     }
 
     /// The places someone **stated** - what the caller declared present, pinned
@@ -434,17 +443,26 @@ impl ExternalFiles {
     /// only by the search ([`candidates`][Self::candidates]), which asks each one
     /// before it answers.
     pub fn stated_candidates(&self, declared: &str, package: Option<&Path>) -> Vec<Candidate> {
-        self.gather(declared, package, false)
+        self.gather(declared, package, false, &on_disk)
     }
 
     /// The list of [`candidates`][Self::candidates], its recovery part (companion
     /// and neighbours) included only when `recovery` is asked for.
-    fn gather(&self, declared: &str, package: Option<&Path>, recovery: bool) -> Vec<Candidate> {
+    ///
+    /// `exists` is [`on_disk`]; a parameter so that a test sees every path that
+    /// would be asked of the disk.
+    fn gather(
+        &self,
+        declared: &str,
+        package: Option<&Path>,
+        recovery: bool,
+        exists: &dyn Fn(&Path) -> bool,
+    ) -> Vec<Candidate> {
         // A path appears once: a set answers "already listed" in constant time,
         // where a scan of the list made a folder of thousands of files quadratic.
         let mut chosen = Chosen::default();
         let push = |origin: Origin, path: PathBuf, chosen: &mut Chosen| {
-            if path.exists() {
+            if exists(&path) {
                 chosen.add(origin, path);
             }
         };
@@ -488,7 +506,8 @@ impl ExternalFiles {
         //    name as written first, so that a file whose name really holds a
         //    `%` wins, then the same name with its percent-escapes undone. Both
         //    spellings are `Declared`: the document did name this file, in the
-        //    way a URI has to; the store says which one was used.
+        //    way a URI has to; the store says which one was used. A name that is
+        //    not to be followed gives only its last segment (`spellings`).
         if !declared.is_empty() {
             for path in self.spellings(declared) {
                 push(Origin::Declared, path, &mut chosen);
@@ -577,10 +596,19 @@ impl ExternalFiles {
     }
 
     /// Turn the name an array pointer carries into a path that exists.
+    ///
+    /// A name that is not to be followed ([`crate::external_name`]) is looked for
+    /// by its last segment beside the package, and fails as
+    /// [`ExternalDataReason::RefusedName`] when nothing is there.
     pub fn resolve(&self, name: &str) -> Result<PathBuf> {
+        self.resolve_with(name, &on_disk)
+    }
+
+    /// [`resolve`][Self::resolve], `exists` answering for the disk.
+    fn resolve_with(&self, name: &str, exists: &dyn Fn(&Path) -> bool) -> Result<PathBuf> {
         let missing = || Error::ExternalData {
             location: name.to_string(),
-            reason: ExternalDataReason::FileMissing,
+            reason: external_name::absence(name),
         };
         if name.is_empty() {
             return Err(missing());
@@ -592,11 +620,11 @@ impl ExternalFiles {
         }
         // The name as written first, so that a file whose name really holds a
         // `%` is still found; then the name with its escapes undone.
-        if let Some(path) = self.spellings(name).into_iter().find(|path| path.exists()) {
+        if let Some(path) = self.spellings(name).into_iter().find(|path| exists(path)) {
             return Ok(path);
         }
         if let Some(decoded) = decoded_name(name)
-            && let Some(path) = self.spellings(&decoded).into_iter().find(|path| path.exists())
+            && let Some(path) = self.spellings(&decoded).into_iter().find(|path| exists(path))
         {
             return Ok(path);
         }
@@ -609,7 +637,20 @@ impl ExternalFiles {
     /// The schema suggests a URI and fesapi writes a bare file name, and both
     /// occur. Used for the name as written and for the name decoded, so the two
     /// are looked up the same way and nothing else decides it.
+    ///
+    /// **Where a name from the document becomes a path**, so where one that must
+    /// not be followed stops: `root.join` of an absolute name *is* that name, and
+    /// asking whether it exists already goes there. Such a name gives one place,
+    /// its last segment beside the package.
     fn spellings(&self, name: &str) -> Vec<PathBuf> {
+        if external_name::refusal(name).is_some() {
+            return self
+                .root
+                .iter()
+                .zip(external_name::bare_of_refused(name))
+                .map(|(root, bare)| root.join(bare))
+                .collect();
+        }
         let mut paths = Vec::new();
         let written = Path::new(name);
         if written.is_absolute() {
@@ -648,6 +689,10 @@ impl ExternalFiles {
     /// Errors when there is nowhere to put it: no override, not absolute, and
     /// no root. Inventing the working directory would scatter data files next
     /// to whatever the process happened to be run from.
+    ///
+    /// Errors too, as [`ExternalDataReason::RefusedName`], for a name that is not
+    /// to be followed ([`crate::external_name`]). Not redirected beside the
+    /// package: the numbers would silently leave the file the package means.
     pub fn destination_for(&self, name: &str) -> Result<PathBuf> {
         let nowhere = || Error::ExternalData {
             location: name.to_string(),
@@ -658,6 +703,15 @@ impl ExternalFiles {
         }
         if let Some(path) = self.pinned(name) {
             return Ok(path.clone());
+        }
+        if let Some(why) = external_name::refusal(name) {
+            return Err(Error::ExternalData {
+                location: name.to_string(),
+                reason: ExternalDataReason::RefusedName {
+                    name: name.to_string(),
+                    why,
+                },
+            });
         }
         let candidate = Path::new(name);
         if candidate.is_absolute() {
@@ -726,6 +780,11 @@ impl Backends {
                 },
             })
     }
+}
+
+/// Whether a path exists: the one question the lookup asks of the disk.
+fn on_disk(path: &Path) -> bool {
+    path.exists()
 }
 
 /// The last segment of a file name written with either separator.
@@ -883,6 +942,154 @@ mod tests {
         assert_eq!(decoded_name("A.h5%3Ax"), None);
         assert_eq!(files.resolve("A.h5%3Ax").unwrap(), inner.join("A.h5%3Ax"));
         // Break it: drop the `..` or `:` test in `decoded_name`.
+    }
+
+    /// Names that must not reach the disk, each ending in `x.h5`.
+    const ELSEWHERE: [&str; 7] = [
+        r"\\server.invalid\share\x.h5",
+        "//server.invalid/share/x.h5",
+        r"\/server.invalid\share/x.h5",
+        r"\\?\UNC\server.invalid\share\x.h5",
+        "file://server.invalid/share/x.h5",
+        "%5C%5Cserver.invalid%5Cshare%5Cx.h5",
+        "/%5Cserver.invalid/share/x.h5",
+    ];
+
+    /// The paths a lookup asks of the disk, none of which exists.
+    fn asked(files: &ExternalFiles, name: &str, package: &Path) -> Vec<PathBuf> {
+        let asked = std::cell::RefCell::new(Vec::new());
+        let note = |path: &Path| {
+            asked.borrow_mut().push(path.to_path_buf());
+            false
+        };
+        let _ = files.gather(name, Some(package), true, &note);
+        let _ = files.resolve_with(name, &note);
+        asked.into_inner()
+    }
+
+    #[test]
+    fn a_name_on_another_machine_is_never_asked_of_the_disk() {
+        // A root that does not exist: the folder listing finds nothing, and every
+        // other question goes through `note`, so no disk or network is touched.
+        let root = Path::new("no-such-folder-of-this-test");
+        let package = root.join("model.epc");
+        let files = ExternalFiles::with_root(root);
+        for name in ELSEWHERE {
+            let asked = asked(&files, name, &package);
+            assert!(
+                asked.contains(&root.join("x.h5")),
+                "`{name}`: its last segment is looked for beside the package: {asked:?}"
+            );
+            for path in &asked {
+                assert!(
+                    *path == root.join("x.h5") || *path == root.join("model.h5"),
+                    "`{name}` made the lookup ask for {}",
+                    path.display()
+                );
+            }
+        }
+        // A device, and a share with nothing plain at its end: only the companion.
+        for name in [
+            "NUL",
+            r"\\.\COM1",
+            "//server.invalid/share/con.h5",
+            "//server.invalid/..",
+        ] {
+            let asked = asked(&files, name, &package);
+            assert_eq!(asked, [root.join("model.h5")], "`{name}`");
+        }
+        // Break it: drop the refusal at the top of `spellings`.
+    }
+
+    #[test]
+    fn a_local_absolute_name_is_still_asked_of_the_disk() {
+        let root = Path::new("no-such-folder-of-this-test");
+        let files = ExternalFiles::with_root(root);
+        let name = if cfg!(windows) {
+            r"N:\data\x.h5"
+        } else {
+            "/data/x.h5"
+        };
+        let asked = asked(&files, name, &root.join("model.epc"));
+        assert_eq!(asked[0], Path::new(name));
+        // Break it: refuse every absolute name in `external_name::refusal`.
+    }
+
+    #[test]
+    fn the_file_beside_the_package_is_found_under_a_refused_name() {
+        let dir = folder("elsewhere");
+        std::fs::write(dir.join("x.h5"), b"x").unwrap();
+        let files = ExternalFiles::with_root(&dir);
+        for name in ELSEWHERE {
+            // The pure part first: a broken door fails here, before any lookup.
+            assert_eq!(files.spellings(name), [dir.join("x.h5")], "`{name}`");
+            assert_eq!(files.resolve(name).unwrap(), dir.join("x.h5"), "`{name}`");
+            let stated = files.stated_candidates(name, None);
+            assert_eq!(stated.len(), 1, "`{name}`: {stated:?}");
+            assert_eq!(stated[0].path, dir.join("x.h5"));
+            assert_eq!(stated[0].origin, Origin::Declared);
+        }
+        // An escaped space in the last segment is still undone.
+        std::fs::write(dir.join("A B.h5"), b"x").unwrap();
+        assert_eq!(
+            files.resolve("//server.invalid/share/A%20B.h5").unwrap(),
+            dir.join("A B.h5")
+        );
+        // Break it: return no spelling at all for a refused name.
+    }
+
+    #[test]
+    fn a_refused_name_says_so_and_how_to_go_on() {
+        let files = ExternalFiles::with_root("no-such-folder-of-this-test");
+        for name in ELSEWHERE {
+            assert!(
+                files
+                    .spellings(name)
+                    .iter()
+                    .all(|path| path.starts_with("no-such-folder-of-this-test"))
+            );
+            for failure in [files.resolve(name), files.destination_for(name)] {
+                let failure = failure.expect_err("nothing is there, and nothing may be written there");
+                assert!(
+                    matches!(
+                        &failure,
+                        Error::ExternalData {
+                            reason: ExternalDataReason::RefusedName { name: said, .. },
+                            ..
+                        } if said == name
+                    ),
+                    "{failure}"
+                );
+                assert!(failure.to_string().contains("--h5"), "{failure}");
+            }
+        }
+        // Break it: answer `FileMissing` in `external_name::absence`, or drop the
+        // refusal in `destination_for`.
+    }
+
+    #[test]
+    fn what_the_caller_designates_is_used_as_given_on_a_share_too() {
+        // Paths only: `spellings`, `resolve` of a pin and `destination_for` do not
+        // look at the disk, and `gather` is given an answer.
+        let share = Path::new("//server.invalid/share");
+        let everything = |_: &Path| true;
+        // The package itself is on a share: its relative names resolve there.
+        let files = ExternalFiles::with_root(share);
+        assert_eq!(files.spellings("x.h5")[0], share.join("x.h5"));
+        assert_eq!(files.destination_for("x.h5").unwrap(), share.join("x.h5"));
+        // A file pinned to the very name that is refused, and one offered.
+        let mut files = ExternalFiles::with_root("no-such-folder-of-this-test");
+        files.set("x.h5", share.join("pinned.h5"));
+        files.offer(share.join("offered.h5"));
+        let name = "//server.invalid/share/x.h5";
+        assert_eq!(files.resolve(name).unwrap(), share.join("pinned.h5"));
+        assert_eq!(files.destination_for(name).unwrap(), share.join("pinned.h5"));
+        let listed = files.gather(name, None, false, &everything);
+        assert_eq!(listed[0].path, share.join("pinned.h5"));
+        assert_eq!(listed[0].origin, Origin::Pinned);
+        assert_eq!(listed[1].path, share.join("offered.h5"));
+        // Break it: ask `external_name::refusal` of the pinned path, of the
+        // offered ones or of the root.
     }
 
     #[test]

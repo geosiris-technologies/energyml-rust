@@ -100,3 +100,4 @@
 - [0054 The colours along a borehole come through one door](adr/0054-the-colours-along-a-well-come-through-one-door.md)
 - [0055 The unit of a hue is read from the colours](adr/0055-the-unit-of-a-hue-is-read-from-the-colours.md)
 - [0056 One door from a value to a colour](adr/0056-one-door-from-a-value-to-a-colour.md)
+- [0057 A name in a document is not followed to another machine](adr/0057-a-name-in-a-document-is-not-followed-to-another-machine.md)

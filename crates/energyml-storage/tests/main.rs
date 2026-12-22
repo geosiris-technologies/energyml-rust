@@ -40,6 +40,7 @@ mod object_versions;
 mod package_lookups;
 mod proxy_files;
 mod reference_candidates;
+mod refused_names;
 mod reindex;
 mod rename_file;
 mod renamed;

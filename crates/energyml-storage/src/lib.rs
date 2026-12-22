@@ -87,6 +87,8 @@ pub mod contract_witsml;
 pub mod dataspaces;
 pub mod epc;
 pub mod error;
+/// Which file names written in a document may reach the file system.
+pub mod external_name;
 pub mod extract;
 pub mod graph;
 #[cfg(feature = "hdf5")]
@@ -120,6 +122,7 @@ pub use dataspaces::EnergymlDataspaces;
 pub use epc::overlay::SavePolicy;
 pub use epc::{EpcStore, SaveOptions, Unreadable};
 pub use error::{Diagnostic, Error, ExternalDataReason, Result, Severity};
+pub use external_name::NameRefusal;
 pub use graph::{Edge, EdgeKind, RefIssue, RefIssueKind};
 pub use kinds::{Judged, KindBasis, KindRules, StandardRules};
 pub use raw::{RawFormat, RawObject};

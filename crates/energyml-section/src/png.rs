@@ -70,6 +70,9 @@ pub fn render(svg: &str, scale: f32) -> Result<Vec<u8>, PngError> {
         // SVG, and they share its metrics.
         fonts.set_sans_serif_family(FAMILY);
     }
+    // A section draws no picture, and an `<image>` in an SVG from elsewhere
+    // (`profile --from-svg`) names a file: it is not opened (ADR-0057).
+    options.image_href_resolver.resolve_string = Box::new(|_, _| None);
     let tree = usvg::Tree::from_str(svg, &options).map_err(|e| PngError::Svg(e.to_string()))?;
     let scale = if scale.is_finite() && scale > 0.0 {
         scale

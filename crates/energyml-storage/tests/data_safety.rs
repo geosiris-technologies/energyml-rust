@@ -405,6 +405,41 @@ fn copy_into_copies_a_dataset_two_objects_share_once() {
     );
 }
 
+/// A dataset whose file name points to another machine is read from the file beside
+/// the source, and there is no place to write it under that name: it is named among
+/// the missed, and the objects are copied all the same (ADR-0057).
+///
+/// Break it: end the match of `extract::copy_array` with one `Err(why) => Err(why)`.
+#[test]
+fn copy_into_names_a_dataset_whose_file_name_is_not_followed() {
+    let source_dir = folder("copy-refused-source");
+    std::fs::write(source_dir.join("alpha.h5"), b"x").unwrap();
+    let name = "//server.invalid/share/alpha.h5";
+    let mut source = fresh(&source_dir);
+    let uri = source.put(lines(A, name)).expect("put");
+    let reads = Arc::new(AtomicUsize::new(0));
+    let writes = Arc::new(Mutex::new(Vec::new()));
+    let mut into = fresh(&folder("copy-refused-target"));
+    for store in [&mut source, &mut into] {
+        store.add_array_backend(Box::new(Counting {
+            reads: reads.clone(),
+            writes: writes.clone(),
+        }));
+    }
+
+    let done = copy_into(&source, &mut into, &[uri], Arrays::Copy).expect("copied");
+    assert_eq!(done.objects.len(), 1, "{done:?}");
+    assert_eq!(done.arrays, 0, "{done:?}");
+    assert_eq!(done.arrays_missed.len(), 1, "{done:?}");
+    assert!(done.arrays_missed[0].contains(name), "{done:?}");
+    assert_eq!(
+        reads.load(Ordering::Relaxed),
+        1,
+        "read from the file beside the source"
+    );
+    assert!(writes.lock().unwrap().is_empty(), "written nowhere");
+}
+
 // ---------------------------------------------------------------------------
 // [storage-2 S3] the relationship check does not merge versions
 // ---------------------------------------------------------------------------

@@ -2811,7 +2811,17 @@ fn repair(args: RepairArgs, modes: Modes) -> Result<ExitCode> {
 
     if let Some(directory) = &args.extract {
         for item in &broken {
-            let target = directory.join(&item.part);
+            // The part name comes from the archive: it says where under the
+            // folder, never which other place.
+            let Some(under) = energyml_storage::external_name::path_under_folder(&item.part) else {
+                eprintln!(
+                    "warning: `{}` is not extracted: its name does not stay under {}",
+                    item.part,
+                    directory.display()
+                );
+                continue;
+            };
+            let target = directory.join(under);
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
             }

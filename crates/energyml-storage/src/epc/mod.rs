@@ -2303,7 +2303,10 @@ impl EpcStore {
             mime: None,
             ..Default::default()
         };
-        let backend = match self.backends.find(&probe, std::path::Path::new(file_name)) {
+        let backend = match self
+            .probe_path(file_name)
+            .and_then(|path| self.backends.find(&probe, &path))
+        {
             Ok(backend) => backend,
             Err(why) => return refuse_all(why.to_string()),
         };
@@ -2375,7 +2378,7 @@ impl EpcStore {
             mime: None,
             ..Default::default()
         };
-        let backend = self.backends.find(&probe, std::path::Path::new(file_name))?;
+        let backend = self.backends.find(&probe, &self.probe_path(file_name)?)?;
         if !backend.writes() {
             return Err(Error::ExternalData {
                 location: format!("{file_name}:{path_in_file}"),
@@ -2404,9 +2407,23 @@ impl EpcStore {
             file: file_name.to_string(),
             ..Default::default()
         };
-        let backend = self.backends.find(&probe, std::path::Path::new(file_name))?;
+        let backend = self.backends.find(&probe, &self.probe_path(file_name)?)?;
         let path = self.external.destination_for(file_name)?;
         backend.set_file_uuid(&path, proxy_uuid)
+    }
+
+    /// What a backend is chosen on when an array is **written**: the name the
+    /// package gives the file, whose extension says the format.
+    ///
+    /// A backend may open the path it is asked about (HDF5 looks for its
+    /// signature in a file with no telling extension), so a name that is not to be
+    /// followed ([`crate::external_name`]) is not handed over: the path the caller
+    /// pinned to it stands in, or the refusal is the answer.
+    fn probe_path(&self, file_name: &str) -> Result<PathBuf> {
+        match crate::external_name::refusal(file_name) {
+            None => Ok(PathBuf::from(file_name)),
+            Some(_) => self.external.destination_for(file_name),
+        }
     }
 
     /// What will read the array, and from where.
@@ -2457,12 +2474,19 @@ impl EpcStore {
             match self.backends.find(location, &candidate.path) {
                 Ok(backend) => {
                     self.note_decoded_name(location, &declared, candidate.origin, &candidate.path);
+                    self.note_refused_name(&declared, Some(candidate.origin));
                     return Ok((backend, candidate.path.clone()));
                 }
                 Err(why) => no_backend.get_or_insert(why),
             };
         }
-        Err(missing_or_unsupported(location, &self.backends, no_backend, None))
+        Err(missing_or_unsupported(
+            location,
+            &declared,
+            &self.backends,
+            no_backend,
+            None,
+        ))
     }
 
     /// Which file actually holds this array - by opening candidates and asking.
@@ -2531,6 +2555,7 @@ impl EpcStore {
             }
 
             self.note_decoded_name(location, &declared, candidate.origin, &candidate.path);
+            self.note_refused_name(&declared, Some(candidate.origin));
             if candidate.origin.is_a_departure() {
                 self.departures
                     .lock()
@@ -2579,7 +2604,8 @@ impl EpcStore {
         // package's own relationships did not use. The detail now rides on the
         // error's `location` too, the way the wasm backend already keeps what
         // the browser said. The
-        // *reason* stays [`ExternalDataReason::FileMissing`], because that is
+        // *reason* stays [`ExternalDataReason::FileMissing`] (or `RefusedName`,
+        // for a name that was not followed), because that is
         // what tells the caller to try another candidate or ask for the file;
         // only the display string carries the how-hard-it-looked detail.
         // A path the caller offered that is not on disk never reached the
@@ -2615,9 +2641,11 @@ impl EpcStore {
                 candidates.len()
             ),
         };
+        self.note_refused_name(&declared, None);
         self.record(Diagnostic::warning(&location.field_path, detail.clone()));
         Err(missing_or_unsupported(
             location,
+            &declared,
             &self.backends,
             no_backend,
             Some(&detail),
@@ -3915,6 +3943,22 @@ impl EpcStore {
         }
     }
 
+    /// Say, once per name, that the name the document writes was **not followed**
+    /// ([`crate::external_name`]), whatever file was read instead - `origin` - or
+    /// when none was.
+    ///
+    /// Silent when the caller designated the file: that is what the message asks
+    /// for, and it has been done.
+    fn note_refused_name(&self, declared: &str, origin: Option<Origin>) {
+        if origin.is_some_and(|origin| origin < Origin::Declared) {
+            return;
+        }
+        let reason = crate::external_name::absence(declared);
+        if matches!(reason, ExternalDataReason::RefusedName { .. }) {
+            self.record(Diagnostic::warning("", reason.to_string()));
+        }
+    }
+
     /// Record a departure, once. The same fallback taken for three hundred
     /// arrays is one problem, not three hundred lines.
     fn record(&self, diagnostic: Diagnostic) {
@@ -4984,9 +5028,12 @@ fn version_compatible(candidate: &str, declared: &str) -> bool {
 /// caller that only prints the error, not the diagnostic log beside it, still
 /// gets more than *file not found*. The reason itself stays `FileMissing`:
 /// that is what a caller matches on to try another candidate or ask for the
-/// file, and it must not depend on whether a search ever ran.
+/// file, and it must not depend on whether a search ever ran. It is `RefusedName`
+/// instead when `declared`, the name the package writes, is one that is not
+/// followed ([`crate::external_name`]).
 fn missing_or_unsupported(
     location: &ArrayLocation,
+    declared: &str,
     backends: &crate::backend::Backends,
     no_backend: Option<Error>,
     detail: Option<&str>,
@@ -5009,7 +5056,7 @@ fn missing_or_unsupported(
     };
     Error::ExternalData {
         location,
-        reason: ExternalDataReason::FileMissing,
+        reason: crate::external_name::absence(declared),
     }
 }
 
@@ -5154,7 +5201,7 @@ mod tests {
         let empty = crate::backend::Backends::none();
         assert!(empty.is_empty());
         assert!(matches!(
-            missing_or_unsupported(&location, &empty, None, None),
+            missing_or_unsupported(&location, "", &empty, None, None),
             Error::ExternalData {
                 reason: ExternalDataReason::FeatureNotEnabled { .. },
                 ..
@@ -5171,7 +5218,7 @@ mod tests {
             },
         };
         assert!(matches!(
-            missing_or_unsupported(&location, &empty, Some(refused), None),
+            missing_or_unsupported(&location, "", &empty, Some(refused), None),
             Error::ExternalData {
                 reason: ExternalDataReason::FeatureNotEnabled { .. },
                 ..
@@ -5186,7 +5233,7 @@ mod tests {
             let stocked = crate::backend::Backends::compiled_in();
             assert!(!stocked.is_empty());
             assert!(matches!(
-                missing_or_unsupported(&location, &stocked, None, None),
+                missing_or_unsupported(&location, "", &stocked, None, None),
                 Error::ExternalData {
                     reason: ExternalDataReason::FileMissing,
                     ..

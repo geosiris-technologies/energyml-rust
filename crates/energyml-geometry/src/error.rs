@@ -93,11 +93,14 @@ impl Error {
     ///
     /// A package whose `.h5` companion was not shipped is a gap in what the
     /// caller was given, not a defect in the model - and a viewer says so
-    /// differently from "this build cannot evaluate that form".
+    /// differently from "this build cannot evaluate that form". True too for a name
+    /// that is not followed, as `energyml_domain::Error::is_missing_file` says.
     pub fn is_missing_file(&self) -> bool {
         match self {
             Error::Storage(energyml_storage::Error::ExternalData {
-                reason: energyml_storage::ExternalDataReason::FileMissing,
+                reason:
+                    energyml_storage::ExternalDataReason::FileMissing
+                    | energyml_storage::ExternalDataReason::RefusedName { .. },
                 ..
             }) => true,
             Error::Domain(e) => e.is_missing_file(),

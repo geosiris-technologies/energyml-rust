@@ -161,6 +161,18 @@ pub enum ExternalDataReason {
     },
     /// The file is named by the package but nothing was found under that name.
     FileMissing,
+    /// The package names the file by a name that is not followed: a place on
+    /// another machine, or a device ([`crate::external_name`]).
+    ///
+    /// Nothing was opened or tested under that name, so this says nothing of
+    /// whether the file exists. The person who trusts it designates it: a path
+    /// the caller pins or offers is never refused.
+    RefusedName {
+        /// The name, as the package writes it.
+        name: String,
+        /// What it names.
+        why: crate::external_name::NameRefusal,
+    },
     /// The file was found but the dataset path inside it was not.
     PathMissing(String),
     /// The file identifies itself with a different uuid than the package says.
@@ -198,6 +210,11 @@ impl fmt::Display for ExternalDataReason {
                 None => write!(f, "no support compiled in (build with the `{feature}` feature)"),
             },
             Self::FileMissing => write!(f, "file not found"),
+            Self::RefusedName { name, why } => write!(
+                f,
+                "`{name}` {why}, and a name written in a package is not followed there; to read that \
+                 file, designate it yourself (`--h5 PATH`, or `ExternalFiles::offer`)"
+            ),
             Self::PathMissing(path) => write!(f, "no dataset at `{path}` in the file"),
             Self::UuidMismatch { expected, found } => {
                 write!(

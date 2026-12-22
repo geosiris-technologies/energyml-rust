@@ -44,6 +44,32 @@ fn the_labels_are_drawn_with_the_embedded_font() {
     assert_ne!(with, without, "the text changed nothing: no font drew it");
 }
 
+#[cfg(feature = "png")]
+#[test]
+fn a_picture_named_in_the_svg_is_not_opened() {
+    // An SVG from elsewhere may name a file. It is not opened, so the drawing is
+    // the one without the picture. A local file of the test's own, for the proof.
+    let file = std::env::temp_dir().join(format!("energyml-section-image-{}.svg", std::process::id()));
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>"#,
+    )
+    .unwrap();
+    let image = format!(
+        r#"<image href="{}" width="300" height="300"/></svg>"#,
+        file.display()
+    );
+    let plain = svg();
+    let with = plain.replace("</svg>", &image);
+    assert_ne!(plain, with, "the picture is named in the SVG");
+    assert_eq!(
+        png::render(&with, 1.0).unwrap(),
+        png::render(&plain, 1.0).unwrap()
+    );
+    let _ = std::fs::remove_file(&file);
+    // Break it: drop the `resolve_string` of `png::render`.
+}
+
 #[cfg(not(feature = "png"))]
 #[test]
 fn without_the_feature_the_refusal_says_how_to_get_it() {

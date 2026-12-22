@@ -40,6 +40,24 @@ Three details:
 A package whose names are correct is not searched: it resolves through its own
 declaration, and nothing is said.
 
+## Names that are not followed
+
+The name a package writes was chosen by whoever made the package. When it points
+to another machine (a network share, a `file:` URI with a host) or to a device,
+it is not opened, and not even tested: only its last segment is looked for, beside
+the package, and the search goes on with the places 4 and 5. A relative name, a
+local absolute path and a drive letter are followed as before.
+
+This is about names written **in the package** only. What you say yourself is used
+as given: `--h5` may name a file on a share, and a package opened from a share
+finds the files beside it there. If you know the file and trust it, designate it:
+
+```sh
+energyml --h5 '//server/share/model.h5' h5 model.epc
+```
+
+The decision is in [ADR 0057](adr/0057-a-name-in-a-document-is-not-followed-to-another-machine.md).
+
 ## What you are told
 
 The search never goes somewhere unexpected in silence. What it says depends on
@@ -64,6 +82,10 @@ what it did:
 
   It is dropped from the search because there is nothing to open, and a mistyped
   path used to look like a package with no data file.
+
+- **A name that is not followed** is a warning of the store
+  (`EpcStore::diagnostics`), once per name, and the error of the array when no
+  other file holds it. It gives the name and the remedy.
 
 - **Nothing holds a dataset**: `energyml arrays --values` says how many arrays
   could not be read on stderr, and each failing array names what was tried,
@@ -111,6 +133,9 @@ refuses by name; it never reads the whole dataset once per part.
 - `EpcStore::array_departures()` lists, once the arrays have been read, the
   fallbacks the search took: the name the document wrote, the file read, why,
   and how many datasets came from it. Empty for a package that was right.
+- `external_name::refusal(name)` says whether a name taken from a document may
+  reach the file system. An application that opens such a name itself asks it
+  first. The error of a refused name is `ExternalDataReason::RefusedName`.
 - `ExternalFiles::missing_offers()` lists the pinned and offered paths that are
   not on disk.
 - `EpcStore::resolve_array(location)` says, for one array, which file holds it

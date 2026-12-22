@@ -80,6 +80,10 @@ its arrays are unreachable.
 - To rename on purpose, use `energyml rename model.epc --to new.h5` (quote), then
   `--apply`: fields, relationships and the file change together.
 
+If the message says that the name points to another machine, the package names a
+file on a network share: that name is not followed. Copy the file beside the
+package, or designate it with `--h5`.
+
 The order in which the files are tried, and what the command says when it goes
 somewhere the package did not point, is in
 [Where the arrays are looked for](array-files.md).

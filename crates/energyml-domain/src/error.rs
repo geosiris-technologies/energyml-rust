@@ -80,11 +80,16 @@ impl Error {
     /// a missing companion file differently from a form it cannot evaluate,
     /// and the error now travels through two layers of wrapping, so matching
     /// by hand gets it wrong the first time something is re-wrapped.
+    ///
+    /// True too when the package names the file by a name that is not followed
+    /// (`ExternalDataReason::RefusedName`): the remedy is the same, the person
+    /// designates the file.
     pub fn is_missing_file(&self) -> bool {
         matches!(
             self,
             Error::Storage(energyml_storage::Error::ExternalData {
-                reason: energyml_storage::ExternalDataReason::FileMissing,
+                reason: energyml_storage::ExternalDataReason::FileMissing
+                    | energyml_storage::ExternalDataReason::RefusedName { .. },
                 ..
             })
         )

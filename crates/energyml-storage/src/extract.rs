@@ -39,7 +39,7 @@
 
 use crate::backend::bare_name;
 use crate::epc::{EpcStore, SaveOptions};
-use crate::error::{Error, Result};
+use crate::error::{Error, ExternalDataReason, Result};
 use crate::graph::Graph;
 use crate::resource::ObjectSummary;
 
@@ -387,20 +387,41 @@ fn write_extraction(
     let mut missed = Vec::new();
     if arrays == Arrays::Copy {
         for location in &filled.arrays {
-            match source.read_array(location) {
-                Ok(data) => {
-                    target.write_array_to(&location.file, &location.path_in_file, &data)?;
-                    copied += 1;
-                }
-                // A pointer the source cannot satisfy is not the extraction's
-                // to invent, and a build with no writing backend cannot copy at
-                // all. Either way it is **named** - see `arrays_missed`.
-                Err(_) => missed.push(format!("{}:{}", location.file, location.path_in_file)),
+            match copy_array(source, &target, location)? {
+                None => copied += 1,
+                Some(why) => missed.push(why),
             }
         }
     }
     target.save(options)?;
     Ok((copied, missed, filled.unreadable))
+}
+
+/// Copy one dataset under the name its pointer gives, or say which was missed.
+///
+/// A pointer the source cannot satisfy is not the copy's to invent, and a build
+/// with no writing backend cannot copy at all: either way it is **named** - see
+/// [`Extraction::arrays_missed`]. So is a dataset whose file name is not followed
+/// ([`crate::external_name`]): it could be read, because its file was beside the
+/// source, and there is no place to write it under that name. The rest of the
+/// copy goes on. Any other failure to write stops it.
+fn copy_array(
+    source: &EpcStore,
+    target: &EpcStore,
+    location: &crate::array::ArrayLocation,
+) -> Result<Option<String>> {
+    let named = format!("{}:{}", location.file, location.path_in_file);
+    let Ok(data) = source.read_array(location) else {
+        return Ok(Some(named));
+    };
+    match target.write_array_to(&location.file, &location.path_in_file, &data) {
+        Ok(()) => Ok(None),
+        Err(Error::ExternalData {
+            reason: why @ ExternalDataReason::RefusedName { .. },
+            ..
+        }) => Ok(Some(format!("{named} - {why}"))),
+        Err(why) => Err(why),
+    }
 }
 
 /// Whether two paths are the same file on the disk. A path that does not exist
@@ -814,17 +835,9 @@ pub fn copy_into(from: &EpcStore, into: &mut EpcStore, wanted: &[String], arrays
             if !seen.insert((location.file.clone(), location.path_in_file.clone())) {
                 continue;
             }
-            match from.read_array(&location) {
-                Ok(data) => {
-                    into.write_array_to(&location.file, &location.path_in_file, &data)?;
-                    done.arrays += 1;
-                }
-                // A pointer the source cannot satisfy is not the copy's to
-                // invent, and a build with no writing backend cannot copy at
-                // all. Either way it is named.
-                Err(_) => done
-                    .arrays_missed
-                    .push(format!("{}:{}", location.file, location.path_in_file)),
+            match copy_array(from, into, &location)? {
+                None => done.arrays += 1,
+                Some(why) => done.arrays_missed.push(why),
             }
         }
         into.put(object)?;
