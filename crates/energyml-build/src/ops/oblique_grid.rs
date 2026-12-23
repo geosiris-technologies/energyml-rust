@@ -153,6 +153,7 @@ pub fn write(
                 "SupportingGeometry": lattice,
                 "ZValues": {
                     "$type": "eml23.FloatingPointExternalArray",
+                    "ArrayFloatingPointType": "arrayOfDouble64LE",
                     "Values": support::external(&file, &path, &[count2 as i64, count1 as i64]),
                 },
             },

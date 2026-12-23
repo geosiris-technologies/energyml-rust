@@ -195,6 +195,7 @@ pub fn write(
                 },
                 "ZValues": {
                     "$type": "eml23.FloatingPointExternalArray",
+                    "ArrayFloatingPointType": "arrayOfDouble64LE",
                     "Values": support::external(&file, &path, &[nj as i64, ni as i64]),
                 },
             },

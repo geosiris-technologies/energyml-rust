@@ -172,6 +172,10 @@ fn resurface_keeps_a_grids_lattice_bit_for_bit() {
     .expect("planned");
 
     let written = &made.of_role("representation").next().expect("a grid").json;
+    assert_eq!(
+        written["Geometry"]["Points"]["ZValues"]["ArrayFloatingPointType"],
+        "arrayOfDouble64LE"
+    );
     let support = &written["Geometry"]["Points"]["SupportingGeometry"];
     assert_eq!(
         written["FastestAxisCount"],

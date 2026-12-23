@@ -279,6 +279,12 @@ fn a_horizon_reads_back_trace_by_trace_with_its_holes() {
     applied(&plan, &mut store);
     let grid = titled(&plan, "representation", "H1");
     assert_eq!(grid.json["SurfaceRole"], "pick");
+    // The document says the width the array is written with.
+    // Break it: leave `ArrayFloatingPointType` out in `seismic_writer`, whose default is 32 bits.
+    assert_eq!(
+        grid.json["Geometry"]["Points"]["ZValues"]["ArrayFloatingPointType"],
+        "arrayOfDouble64LE"
+    );
     let (topology, points) = nodes_of(&store, &plan, grid);
     assert_eq!(
         topology,

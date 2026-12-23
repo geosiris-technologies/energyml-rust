@@ -521,6 +521,7 @@ pub(crate) fn horizon_on(
                 "SupportingGeometry": supporting_geometry,
                 "ZValues": {
                     "$type": "eml23.FloatingPointExternalArray",
+                    "ArrayFloatingPointType": "arrayOfDouble64LE",
                     "Values": support::external(file, &path, &[nj_i, ni_i]),
                 },
             },
