@@ -27,7 +27,9 @@ use std::path::{Path, PathBuf};
 use energyml_geometry::geometry as geom;
 use energyml_geometry::scene::{self, AttributeScope, Placement};
 use energyml_storage::array::{ArrayData, ArrayLocation, ArrayMetadata, ArrayValues};
-use energyml_storage::{EpcStore, SaveOptions};
+use energyml_storage::browse::{self, WalkLimits};
+use energyml_storage::window::WindowLimits;
+use energyml_storage::{Backends, EpcStore, SaveOptions};
 
 /// What a caller learns about an object without reading it.
 ///
@@ -133,7 +135,7 @@ impl Block {
         self.len() == 0
     }
 
-    fn from(values: ArrayValues) -> Self {
+    pub(crate) fn from(values: ArrayValues) -> Self {
         match values {
             ArrayValues::F64(v) => Block::F64(v),
             ArrayValues::F32(v) => Block::F32(v),
@@ -276,6 +278,97 @@ pub struct Geometry {
     pub placement: String,
     /// One entry per patch, in order.
     pub patches: Vec<Patch>,
+}
+
+/// A data file, listed and read by its own paths: `energyml_storage::browse`, whose
+/// answers cross as they are. No package is needed, and no other file is looked at.
+pub struct DataFile {
+    backends: Backends,
+    path: PathBuf,
+}
+
+/// One node a walk met: how deep, what, and what the walk did with it.
+pub type Met = (usize, browse::Node, browse::Inside);
+
+impl DataFile {
+    /// Refused when this build reads no file of this format; the file itself is
+    /// opened by the first question.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let backends = Backends::compiled_in();
+        let path = path.as_ref().to_path_buf();
+        backends.data_file(&path).map_err(|e| e.to_string())?;
+        Ok(DataFile { backends, path })
+    }
+
+    /// Where it is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    fn file(&self) -> Result<browse::DataFile<'_>, String> {
+        self.backends.data_file(&self.path).map_err(|e| e.to_string())
+    }
+
+    /// What is at this path.
+    pub fn describe(&self, path: &str) -> Result<browse::Node, String> {
+        self.file()?.describe(path).map_err(|e| e.to_string())
+    }
+
+    /// `limit` children of a group from the `skip`-th on, and how many it has.
+    pub fn children(&self, group: &str, skip: usize, limit: usize) -> Result<browse::Children, String> {
+        self.file()?
+            .children(group, skip, limit)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The attributes of what is at this path, each with its first `values` values.
+    pub fn attributes(&self, path: &str, values: usize) -> Result<browse::Attributes, String> {
+        self.file()?.attributes(path, values).map_err(|e| e.to_string())
+    }
+
+    /// Everything under a group, down to `depth` groups and up to `limit` nodes; the
+    /// library's own bounds when they are not given.
+    pub fn walk(
+        &self,
+        group: &str,
+        depth: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<(Vec<Met>, browse::Walked), String> {
+        let usual = WalkLimits::default();
+        let limits = WalkLimits::new(depth.unwrap_or(usual.depth), limit.unwrap_or(usual.nodes));
+        let mut met = Vec::new();
+        let end = self
+            .file()?
+            .walk(group, &limits, &mut |depth, node, inside| {
+                met.push((depth, node.clone(), inside.clone()));
+                true
+            })
+            .map_err(|e| e.to_string())?;
+        Ok((met, end))
+    }
+
+    /// A window of an array of this file; all of it when the bounds are empty. A
+    /// `limit` refuses a window of more values than that.
+    pub fn read(
+        &self,
+        path: &str,
+        start: &[i64],
+        count: &[i64],
+        limit: Option<usize>,
+    ) -> Result<(Shape, Block), String> {
+        let limits = WindowLimits::new(limit.unwrap_or(usize::MAX));
+        let read = self
+            .file()?
+            .read(path, start, count, &limits)
+            .map_err(|e| e.to_string())?;
+        Ok((
+            Shape {
+                dimensions: read.metadata.dimensions,
+                element_type: read.metadata.element_type,
+            },
+            Block::from(read.values),
+        ))
+    }
 }
 
 /// One interchange format this build can write.

@@ -50,8 +50,10 @@ use crate::array::ByteOrder;
 
 use crate::array::{ArrayBuffer, ArrayData, ArrayMetadata, ArrayValues};
 use crate::backend::{ArrayBackend, has_hdf5_extension};
+use crate::browse::ArrayBrowser;
 use crate::error::{Error, ExternalDataReason, Result};
 
+mod browse;
 mod inside;
 
 use inside::Opened;
@@ -101,6 +103,10 @@ impl ArrayBackend for Hdf5Backend {
         open(file).map(|_| ())
     }
 
+    fn browser(&self) -> Option<&dyn ArrayBrowser> {
+        Some(self)
+    }
+
     fn metadata(&self, file: &Path, path_in_file: &str) -> Result<ArrayMetadata> {
         let handle = open(file)?;
         let dataset = handle.dataset(file, path_in_file)?;
@@ -123,14 +129,7 @@ impl ArrayBackend for Hdf5Backend {
         let dtype = dataset
             .dtype()
             .map_err(|e| external(file, path_in_file, ExternalDataReason::Backend(e.to_string())))?;
-        if dtype.size() <= 1 {
-            return Ok(None);
-        }
-        Ok(match dtype.byte_order() {
-            hdf5::datatype::ByteOrder::LittleEndian => Some(ByteOrder::LittleEndian),
-            hdf5::datatype::ByteOrder::BigEndian => Some(ByteOrder::BigEndian),
-            _ => None,
-        })
+        Ok(order_of(&dtype))
     }
 
     fn read(&self, file: &Path, path_in_file: &str, start: &[i64], count: &[i64]) -> Result<ArrayData> {
@@ -139,79 +138,8 @@ impl ArrayBackend for Hdf5Backend {
         let shape: Vec<i64> = dataset.shape().iter().map(|d| *d as i64).collect();
         let selection = Selection::of(&shape, start, count, file, path_in_file)?;
         let descriptor = descriptor(&dataset, file, path_in_file)?;
-        let wanted: usize = selection.count.iter().product::<i64>().max(0) as usize;
-
-        // One arm per element type: the read is generic, so the type has to be
-        // named somewhere, and naming it here keeps every caller free of it.
-        // Each arm allocates once and lets HDF5 fill it - no intermediate.
-        let values = match &descriptor {
-            TypeDescriptor::Float(FloatSize::U8) => {
-                ArrayValues::F64(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Float(FloatSize::U4) => {
-                ArrayValues::F32(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Integer(IntSize::U8) => {
-                ArrayValues::I64(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Integer(IntSize::U4) => {
-                ArrayValues::I32(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Integer(IntSize::U2) => {
-                ArrayValues::I16(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Integer(IntSize::U1) => {
-                ArrayValues::I8(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Unsigned(IntSize::U8) => {
-                ArrayValues::U64(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Unsigned(IntSize::U4) => {
-                ArrayValues::U32(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Unsigned(IntSize::U2) => {
-                ArrayValues::U16(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            TypeDescriptor::Unsigned(IntSize::U1) | TypeDescriptor::Boolean => {
-                ArrayValues::U8(fill(&dataset, &selection, wanted, file, path_in_file)?)
-            }
-            // Strings: EML TRG 2.3 section 6.63 p. 149, "the datatype of the
-            // values will be identified by means of the HDF5 API". The empty
-            // string is a value and is kept as one.
-            TypeDescriptor::VarLenUnicode => ArrayValues::Text(strings::<hdf5::types::VarLenUnicode>(
-                &dataset,
-                &selection,
-                file,
-                path_in_file,
-                |s| s.as_str().to_string(),
-            )?),
-            TypeDescriptor::VarLenAscii => ArrayValues::Text(strings::<hdf5::types::VarLenAscii>(
-                &dataset,
-                &selection,
-                file,
-                path_in_file,
-                |s| s.as_str().to_string(),
-            )?),
-            TypeDescriptor::FixedAscii(size) => {
-                ArrayValues::Text(fixed_ascii(&dataset, &selection, *size, file, path_in_file)?)
-            }
-            TypeDescriptor::FixedUnicode(size) => {
-                ArrayValues::Text(fixed_unicode(&dataset, &selection, *size, file, path_in_file)?)
-            }
-            // Compounds, references, enumerations, arrays of arrays: EnergyML
-            // puts numbers and strings in HDF5, so meeting one of these means
-            // either a file we did not write or a gap here. Say which, rather
-            // than returning bytes nobody can read.
-            other => {
-                return Err(external(
-                    file,
-                    path_in_file,
-                    ExternalDataReason::Backend(format!(
-                        "the dataset holds `{other:?}`, which this backend does not decode"
-                    )),
-                ));
-            }
-        };
+        let wanted = wanted_of(&selection, file, path_in_file)?;
+        let values = values_of(&dataset, &descriptor, &selection, wanted, file, path_in_file)?;
 
         Ok(ArrayData {
             metadata: ArrayMetadata::new(selection.count.clone(), name_of(&descriptor)),
@@ -233,7 +161,7 @@ impl ArrayBackend for Hdf5Backend {
         let selection = Selection::of(&shape, start, count, file, path_in_file)?;
         let descriptor = descriptor(&dataset, file, path_in_file)?;
         let element_type = name_of(&descriptor);
-        let wanted: usize = selection.count.iter().product::<i64>().max(0) as usize;
+        let wanted = wanted_of(&selection, file, path_in_file)?;
 
         // A buffer of the wrong size or the wrong type is refused rather than
         // partly filled: half an array that looks whole is the worst outcome.
@@ -580,7 +508,10 @@ fn open(file: &Path) -> Result<Opened> {
         .map(Opened::new)
         .map_err(|e| Error::ExternalData {
             location: file.display().to_string(),
-            reason: ExternalDataReason::Backend(e.to_string()),
+            reason: match file.exists() {
+                true => ExternalDataReason::Backend(e.to_string()),
+                false => ExternalDataReason::FileMissing,
+            },
         })?;
 
     if let Ok(mut files) = cache().lock()
@@ -732,11 +663,117 @@ fn open_for_writing(file: &Path) -> Result<Opened> {
         .map_err(fail)
 }
 
+/// The selected values of a dataset, or all those of an attribute, `wanted` in
+/// number, in the type the file holds them in.
+fn values_of(
+    from: &hdf5::Container,
+    descriptor: &TypeDescriptor,
+    selection: &Selection,
+    wanted: usize,
+    file: &Path,
+    path_in_file: &str,
+) -> Result<ArrayValues> {
+    // One arm per element type: the read is generic, so the type has to be
+    // named somewhere, and naming it here keeps every caller free of it.
+    // Each arm allocates once and lets HDF5 fill it - no intermediate.
+    Ok(match descriptor {
+        TypeDescriptor::Float(FloatSize::U8) => {
+            ArrayValues::F64(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Float(FloatSize::U4) => {
+            ArrayValues::F32(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Integer(IntSize::U8) => {
+            ArrayValues::I64(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Integer(IntSize::U4) => {
+            ArrayValues::I32(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Integer(IntSize::U2) => {
+            ArrayValues::I16(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Integer(IntSize::U1) => {
+            ArrayValues::I8(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Unsigned(IntSize::U8) => {
+            ArrayValues::U64(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Unsigned(IntSize::U4) => {
+            ArrayValues::U32(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Unsigned(IntSize::U2) => {
+            ArrayValues::U16(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        TypeDescriptor::Unsigned(IntSize::U1) | TypeDescriptor::Boolean => {
+            ArrayValues::U8(fill(from, selection, wanted, file, path_in_file)?)
+        }
+        // Strings: EML TRG 2.3 section 6.63 p. 149, "the datatype of the
+        // values will be identified by means of the HDF5 API". The empty
+        // string is a value and is kept as one.
+        TypeDescriptor::VarLenUnicode => ArrayValues::Text(strings::<hdf5::types::VarLenUnicode>(
+            from,
+            selection,
+            file,
+            path_in_file,
+            |s| text_of(s.as_bytes()),
+        )?),
+        TypeDescriptor::VarLenAscii => ArrayValues::Text(strings::<hdf5::types::VarLenAscii>(
+            from,
+            selection,
+            file,
+            path_in_file,
+            |s| text_of(s.as_bytes()),
+        )?),
+        TypeDescriptor::FixedAscii(size) => {
+            ArrayValues::Text(fixed_ascii(from, selection, *size, file, path_in_file)?)
+        }
+        TypeDescriptor::FixedUnicode(size) => {
+            ArrayValues::Text(fixed_unicode(from, selection, *size, file, path_in_file)?)
+        }
+        // Compounds, references, enumerations, arrays of arrays: EnergyML
+        // puts numbers and strings in HDF5, so meeting one of these means
+        // either a file we did not write or a gap here. Say which, rather
+        // than returning bytes nobody can read.
+        other => {
+            let why = undecoded(other).unwrap_or_else(|| format!("`{other:?}` is not decoded"));
+            return Err(external(file, path_in_file, ExternalDataReason::Backend(why)));
+        }
+    })
+}
+
+/// Why [`values_of`] does not decode a type; `None` when it does.
+///
+/// Asked before a read, and by who describes an array without reading it.
+fn undecoded(descriptor: &TypeDescriptor) -> Option<String> {
+    use TypeDescriptor as T;
+    match descriptor {
+        T::Float(FloatSize::U4 | FloatSize::U8) | T::Integer(_) | T::Unsigned(_) => None,
+        T::Boolean | T::VarLenAscii | T::VarLenUnicode => None,
+        T::FixedAscii(size) | T::FixedUnicode(size) => (*size > FIXED_STRING_LIMIT).then(|| too_long(*size)),
+        other => Some(format!(
+            "it holds `{}`, which this backend describes and does not decode",
+            browse::element_of(other)
+        )),
+    }
+}
+
 fn descriptor(dataset: &hdf5::Dataset, file: &Path, path_in_file: &str) -> Result<TypeDescriptor> {
     dataset
         .dtype()
         .and_then(|dtype| dtype.to_descriptor())
         .map_err(|e| external(file, path_in_file, ExternalDataReason::Backend(e.to_string())))
+}
+
+/// The byte order of a type, when it has one: see [`ArrayBackend::byte_order`].
+fn order_of(dtype: &hdf5::Datatype) -> Option<ByteOrder> {
+    if dtype.size() <= 1 {
+        return None;
+    }
+    match dtype.byte_order() {
+        hdf5::datatype::ByteOrder::LittleEndian => Some(ByteOrder::LittleEndian),
+        hdf5::datatype::ByteOrder::BigEndian => Some(ByteOrder::BigEndian),
+        _ => None,
+    }
 }
 
 fn element_type(dataset: &hdf5::Dataset, file: &Path, path_in_file: &str) -> Result<String> {
@@ -745,7 +782,7 @@ fn element_type(dataset: &hdf5::Dataset, file: &Path, path_in_file: &str) -> Res
 
 /// Allocate once, and let HDF5 write into it.
 fn fill<T: hdf5::H5Type + Copy + Default>(
-    dataset: &hdf5::Dataset,
+    dataset: &hdf5::Container,
     selection: &Selection,
     wanted: usize,
     file: &Path,
@@ -758,7 +795,7 @@ fn fill<T: hdf5::H5Type + Copy + Default>(
 
 /// The one read: straight into the caller's memory, whoever the caller is.
 fn into<T: hdf5::H5Type + Copy>(
-    dataset: &hdf5::Dataset,
+    dataset: &hdf5::Container,
     selection: &Selection,
     buffer: &mut [T],
     file: &Path,
@@ -818,7 +855,7 @@ const FIXED_STRING_LIMIT: usize = 1024;
 /// No `trim`: the empty string is a value. The trailing NULs of a fixed-length
 /// string are already dropped by `as_str`.
 fn strings<T: hdf5::H5Type + Clone>(
-    dataset: &hdf5::Dataset,
+    dataset: &hdf5::Container,
     selection: &Selection,
     file: &Path,
     path_in_file: &str,
@@ -835,14 +872,27 @@ fn strings<T: hdf5::H5Type + Clone>(
     Ok(array.iter().map(text).collect())
 }
 
-fn too_long(file: &Path, path_in_file: &str, size: usize) -> Error {
-    external(
-        file,
-        path_in_file,
-        ExternalDataReason::Backend(format!(
-            "fixed-length strings of {size} byte(s): this backend decodes them up to {FIXED_STRING_LIMIT}"
-        )),
-    )
+fn too_long(size: usize) -> String {
+    format!("fixed-length strings of {size} byte(s): this backend decodes them up to {FIXED_STRING_LIMIT}")
+}
+
+/// The bytes of a string as text. A byte that is not UTF-8 is a visible replacement
+/// character: the binding takes the bytes for UTF-8 without looking.
+fn text_of(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// How many values a selection holds.
+///
+/// Checked: the shape comes from the file, and one that overflows would ask for a
+/// buffer smaller than what the library then writes into it.
+fn wanted_of(selection: &Selection, file: &Path, path_in_file: &str) -> Result<usize> {
+    crate::browse::count_of(&selection.count)
+        .and_then(|wanted| usize::try_from(wanted).ok())
+        .ok_or_else(|| {
+            let why = format!("{:?} is more values than can be counted", selection.count);
+            external(file, path_in_file, ExternalDataReason::Backend(why))
+        })
 }
 
 /// Fixed-length ASCII strings of `size` bytes, read through the smallest
@@ -853,7 +903,7 @@ fn too_long(file: &Path, path_in_file: &str, size: usize) -> Error {
 /// Memory: a bucket of 1024 bytes costs 1 KiB per string, so a million long
 /// fixed strings is a gibibyte.
 fn fixed_ascii(
-    dataset: &hdf5::Dataset,
+    dataset: &hdf5::Container,
     selection: &Selection,
     size: usize,
     file: &Path,
@@ -862,24 +912,28 @@ fn fixed_ascii(
     use hdf5::types::FixedAscii;
     match size {
         0..=16 => {
-            strings::<FixedAscii<16>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedAscii<16>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         17..=64 => {
-            strings::<FixedAscii<64>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedAscii<64>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         65..=256 => {
-            strings::<FixedAscii<256>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedAscii<256>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         257..=FIXED_STRING_LIMIT => {
-            strings::<FixedAscii<1024>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedAscii<1024>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
-        _ => Err(too_long(file, path_in_file, size)),
+        _ => Err(external(
+            file,
+            path_in_file,
+            ExternalDataReason::Backend(too_long(size)),
+        )),
     }
 }
 
 /// The same for fixed-length UTF-8 strings (`FixedUnicode<N>`).
 fn fixed_unicode(
-    dataset: &hdf5::Dataset,
+    dataset: &hdf5::Container,
     selection: &Selection,
     size: usize,
     file: &Path,
@@ -888,18 +942,22 @@ fn fixed_unicode(
     use hdf5::types::FixedUnicode;
     match size {
         0..=16 => {
-            strings::<FixedUnicode<16>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedUnicode<16>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         17..=64 => {
-            strings::<FixedUnicode<64>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedUnicode<64>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         65..=256 => {
-            strings::<FixedUnicode<256>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedUnicode<256>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
         257..=FIXED_STRING_LIMIT => {
-            strings::<FixedUnicode<1024>>(dataset, selection, file, path_in_file, |s| s.as_str().to_string())
+            strings::<FixedUnicode<1024>>(dataset, selection, file, path_in_file, |s| text_of(s.as_bytes()))
         }
-        _ => Err(too_long(file, path_in_file, size)),
+        _ => Err(external(
+            file,
+            path_in_file,
+            ExternalDataReason::Backend(too_long(size)),
+        )),
     }
 }
 

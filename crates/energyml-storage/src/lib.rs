@@ -71,6 +71,7 @@
 
 pub mod array;
 pub mod backend;
+pub mod browse;
 pub mod capabilities;
 pub mod changes;
 pub mod context;
@@ -117,6 +118,7 @@ pub use array::{
     NoProxies, ProxyResolver, ProxyTarget, Resolution,
 };
 pub use backend::{ArrayBackend, ArrayDeparture, Backends, Candidate, ExternalFiles, Origin};
+pub use browse::{ArrayBrowser, DataFile};
 pub use capabilities::{Capabilities, EdgeKindCoverage, StoreTimes};
 pub use changes::EnergymlChanges;
 pub use context::{Context, DeletedFilter, DeletedResource, Found, Navigable, Scope};

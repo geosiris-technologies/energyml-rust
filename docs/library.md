@@ -287,6 +287,10 @@ an array picks the backend. Without a suitable one, only the array read fails,
 and it says which capability is missing (`FeatureNotEnabled`) rather than
 returning an empty array.
 
+A backend that can also list a file offers an `ArrayBrowser`
+(`ArrayBackend::browser`). `EpcStore::data_file(path)` is the door to it: see
+[Where the arrays are looked for](array-files.md#from-the-library).
+
 ### Any array, whatever form it takes
 
 An EnergyML value array is a choice of about twenty concrete types, and only a

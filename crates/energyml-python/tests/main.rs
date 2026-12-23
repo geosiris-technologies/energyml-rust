@@ -11,6 +11,7 @@
 
 mod check;
 mod copy;
+mod data_file;
 mod examples;
 mod export;
 mod fixtures;

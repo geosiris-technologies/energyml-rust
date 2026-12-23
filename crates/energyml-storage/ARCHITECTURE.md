@@ -6,7 +6,7 @@ Reads and writes EnergyML data stores behind one abstraction. `EnergymlStorage` 
 
 It sits above `energyml-core` and below `energyml-domain`, `energyml-geometry` and every face. The ETP implementation of the same trait lives in the sibling repository `retp`.
 
-Related decisions: [ADR-0002](../../docs/adr/0002-storage-trait-follows-etp.md), [ADR-0003](../../docs/adr/0003-identity-full-uri-one-door.md), [ADR-0004](../../docs/adr/0004-reading-policy.md), [ADR-0005](../../docs/adr/0005-refuse-rather-than-draw.md), [ADR-0006](../../docs/adr/0006-registries-rather-than-match.md), [ADR-0010](../../docs/adr/0010-package-index-and-caches.md), [ADR-0011](../../docs/adr/0011-tests-follow-the-specification.md), [ADR-0013](../../docs/adr/0013-witsml-channels-in-hdf5.md).
+Related decisions: [ADR-0002](../../docs/adr/0002-storage-trait-follows-etp.md), [ADR-0003](../../docs/adr/0003-identity-full-uri-one-door.md), [ADR-0004](../../docs/adr/0004-reading-policy.md), [ADR-0005](../../docs/adr/0005-refuse-rather-than-draw.md), [ADR-0006](../../docs/adr/0006-registries-rather-than-match.md), [ADR-0010](../../docs/adr/0010-package-index-and-caches.md), [ADR-0011](../../docs/adr/0011-tests-follow-the-specification.md), [ADR-0013](../../docs/adr/0013-witsml-channels-in-hdf5.md), [ADR-0058](../../docs/adr/0058-a-data-file-is-not-followed-into-another-file.md), [ADR-0060](../../docs/adr/0060-the-contents-of-a-data-file.md).
 
 ## Shape of the layer
 
@@ -77,6 +77,8 @@ A pre-release drop and its release are indistinguishable on the wire (same names
 **Writing the answer down is a plan, then a change that can be undone** (`repair.rs`, ADR-0059) - one pass over the objects (`array_pointers`), then each question takes that list and asks the files one after the other, never one array after the other. A file that does not open is said apart from one that does not hold the dataset.
 
 **An `.h5` is opened once, and trusted only while unchanged** - a cached handle is valid while the file's modification time and length are what they were at open: serving data the file *used to* hold is a correctness bug. The cache is bounded (file-descriptor limits), evicted before any write, and `close_cached_files()` exists because an open handle makes a rename fail on Windows.
+
+**What a file holds is another question than where an array is** (`browse.rs`, ADR-0060) - `DataFile` is one file the caller chose, read by its own paths: nothing is searched, recorded or remembered, so a path held by the file beside is refused. Listing is a trait of its own, `ArrayBrowser`, that a backend may not offer. A group comes by pages, a walk enters a group once and has two bounds, and whatever cannot be described is an entry with its reason. In `hdf5/browse.rs` the kind of a link is looked at before its target is asked for, since asking by name is following.
 
 **One copy is the floor** - `read_array` fills a typed vector (one copy), accessors borrow (zero), `read_array_into` fills the caller's buffer (none). Going lower needs memory-mapping and `unsafe`, worth doing when a profile says so.
 

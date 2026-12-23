@@ -1,5 +1,5 @@
 //! `energyml h5` - where each array's numbers really are, and - with `--fix` - a
-//! package that says so.
+//! package that says so. With `--list`, what a data file really holds.
 //!
 //! The reading side is permissive on purpose: a renamed package still reads,
 //! because the search opens the files beside it and asks which one holds the
@@ -12,21 +12,24 @@
 //! question a permissive reader has a duty to be able to answer plainly.
 //!
 //! **No decision here.** The survey, the plan, the rewrite and the verdict are
-//! `energyml_storage::repair`'s; this module asks, prints and chooses the exit code.
+//! `energyml_storage::repair`'s, the listing and its bounds `energyml_storage::browse`'s;
+//! this module asks, prints and chooses the exit code.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
+use energyml_storage::array::ArrayValues;
+use energyml_storage::browse::{ArrayNode, Attribute, Inside, Node, NodeKind, Stopped, WalkLimits, Walked};
 use energyml_storage::repair::{self, PlanOptions, Repair, Row, UnopenedFile};
-use energyml_storage::{ArrayPointers, EpcStore};
+use energyml_storage::{ArrayPointers, Backends, DataFile, EpcStore};
 
 use crate::{Modes, open};
 
 #[derive(clap::Args)]
 pub struct H5Args {
-    /// The EPC file.
+    /// The EPC file; with `--list`, the data file itself (`model.h5`).
     pub file: PathBuf,
     /// Write a package whose declarations name the files the search found.
     ///
@@ -52,9 +55,32 @@ pub struct H5Args {
     /// the rest of the run.
     #[arg(long)]
     pub interactive: bool,
+    /// List what a data file holds: groups, arrays, links, with shapes and types.
+    ///
+    /// FILE is then the data file, not the package, and it is read alone: an array no
+    /// object points at is listed too, and a link to another file is named and not
+    /// followed. What cannot be read is listed with the reason.
+    #[arg(long, conflicts_with_all = ["fix", "interactive"])]
+    pub list: bool,
+    /// With `--list`: start at this group instead of the root.
+    #[arg(long, value_name = "PATH", requires = "list")]
+    pub group: Option<String>,
+    /// With `--list`: how many groups deep to go; 1 lists the group alone. By default 64.
+    #[arg(long, value_name = "N", requires = "list")]
+    pub depth: Option<usize>,
+    /// With `--list`: stop after this many entries, and say so. By default 1000000.
+    #[arg(long, value_name = "N", requires = "list")]
+    pub limit: Option<usize>,
+    /// With `--list`: also give the attributes, each with its first values.
+    #[arg(long, requires = "list")]
+    pub attributes: bool,
 }
 
 pub fn run(args: H5Args, modes: Modes) -> Result<ExitCode> {
+    if args.list {
+        list(&args)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let mut store = open(&args.file, &modes)?;
     store.answers_itself();
 
@@ -124,6 +150,155 @@ pub fn run(args: H5Args, modes: Modes) -> Result<ExitCode> {
         return Ok(ExitCode::from(1));
     }
     Ok(found)
+}
+
+/// How many values of an attribute are printed.
+const ATTRIBUTE_VALUES: usize = 8;
+
+/// Print what a data file holds, a group before its children.
+fn list(args: &H5Args) -> Result<()> {
+    let backends = Backends::compiled_in();
+    let file = backends.data_file(&args.file)?;
+    let group = args.group.as_deref().unwrap_or("/");
+    let usual = WalkLimits::default();
+    let limits = WalkLimits::new(
+        args.depth.unwrap_or(usual.depth),
+        args.limit.unwrap_or(usual.nodes),
+    );
+
+    let top = file.describe(group)?;
+    println!("{}", printable(&top.path));
+    attributes(&file, &top, 1, args.attributes);
+    let end = file.walk(group, &limits, &mut |depth, node, inside| {
+        println!("{}{}", "  ".repeat(depth), node_line(node, inside));
+        attributes(&file, node, depth + 1, args.attributes);
+        true
+    })?;
+    if let Some(line) = end_line(&end) {
+        eprintln!("{line}");
+    }
+    Ok(())
+}
+
+/// Print the attributes of a node, when they are asked for and there are some.
+fn attributes(file: &DataFile<'_>, node: &Node, depth: usize, asked: bool) {
+    if !asked || node.attributes == 0 {
+        return;
+    }
+    let indent = "  ".repeat(depth);
+    match file.attributes(&node.path, ATTRIBUTE_VALUES) {
+        Ok(found) => {
+            for one in &found.shown {
+                println!("{indent}@{}", attribute_line(one));
+            }
+            if found.total > found.shown.len() {
+                println!("{indent}@... {} more", found.total - found.shown.len());
+            }
+        }
+        Err(why) => println!("{indent}@... {why}"),
+    }
+}
+
+/// A name of the file, its control characters spelled out: a terminal obeys them.
+fn printable(name: &str) -> String {
+    name.chars()
+        .flat_map(|c| match c.is_control() {
+            true => c.escape_default().collect::<Vec<_>>(),
+            false => vec![c],
+        })
+        .collect()
+}
+
+fn node_line(node: &Node, inside: &Inside) -> String {
+    let name = printable(&node.name);
+    match &node.kind {
+        NodeKind::Group { children } => {
+            let left = match inside {
+                Inside::Seen => ", already listed above at another path".to_string(),
+                Inside::TooDeep => ", not entered: deeper than `--depth`".to_string(),
+                Inside::Refused(why) => format!(", not listed: {why}"),
+                _ => String::new(),
+            };
+            format!("{name}/  {children} child(ren){left}")
+        }
+        NodeKind::Array(array) => format!("{name}  {}", array_line(array)),
+        NodeKind::SymbolicLink => format!("{name}  symbolic link, not followed"),
+        NodeKind::ExternalLink => format!("{name}  link to another file, not followed"),
+        NodeKind::NamedType(element) => format!("{name}  type {}", printable(&element.to_string())),
+        NodeKind::Refused(why) => format!("{name}  NOT READ: {}", printable(&why.to_string())),
+        other => format!("{name}  {}", other.name()),
+    }
+}
+
+/// The shape as `18200 x 3`; the count of an array without axes.
+fn shape_of(shape: &[i64], count: u64) -> String {
+    match (shape, count) {
+        ([], 0) => "no value".to_string(),
+        ([], _) => "one value".to_string(),
+        _ => shape.iter().map(i64::to_string).collect::<Vec<_>>().join(" x "),
+    }
+}
+
+fn array_line(array: &ArrayNode) -> String {
+    let mut out = vec![
+        printable(&array.element.to_string()),
+        shape_of(&array.shape, array.count),
+    ];
+    if let Some(chunk) = &array.chunk {
+        out.push(format!("blocks of {}", shape_of(chunk, 1)));
+    }
+    if !array.filters.is_empty() {
+        out.push(array.filters.join(", "));
+    }
+    if let Some(bytes) = array.stored_bytes {
+        out.push(format!("{bytes} bytes"));
+    }
+    if let Some(why) = &array.unreadable {
+        out.push(format!("values not read: {}", printable(why)));
+    }
+    out.join("  ")
+}
+
+fn attribute_line(one: &Attribute) -> String {
+    let name = printable(&one.name);
+    let values = match &one.values {
+        Ok(values) => values,
+        Err(why) => return format!("{name}  NOT READ: {}", printable(why)),
+    };
+    let mut shown: Vec<String> = match values {
+        ArrayValues::Text(texts) => texts.iter().map(|text| format!("{text:?}")).collect(),
+        ArrayValues::F64(v) => v.iter().map(f64::to_string).collect(),
+        ArrayValues::F32(v) => v.iter().map(f32::to_string).collect(),
+        ArrayValues::I64(v) => v.iter().map(i64::to_string).collect(),
+        ArrayValues::I32(v) => v.iter().map(i32::to_string).collect(),
+        ArrayValues::I16(v) => v.iter().map(i16::to_string).collect(),
+        ArrayValues::I8(v) => v.iter().map(i8::to_string).collect(),
+        ArrayValues::U64(v) => v.iter().map(u64::to_string).collect(),
+        ArrayValues::U32(v) => v.iter().map(u32::to_string).collect(),
+        ArrayValues::U16(v) => v.iter().map(u16::to_string).collect(),
+        ArrayValues::U8(v) => v.iter().map(u8::to_string).collect(),
+        other => vec![format!("{} value(s) of {}", other.len(), other.element_type())],
+    };
+    let more = one.count.saturating_sub(values.len() as u64);
+    if more > 0 {
+        shown.push(format!("and {more} more"));
+    }
+    format!("{name} = {}", shown.join(", "))
+}
+
+/// What the listing left out, for stderr; `None` when it is whole.
+fn end_line(end: &Walked) -> Option<String> {
+    if let Some(Stopped::Nodes(limit)) = end.stopped {
+        return Some(format!(
+            "warning: stopped after {limit} entries, and the file holds more: raise `--limit`, or name a `--group`"
+        ));
+    }
+    (end.not_entered > 0).then(|| {
+        format!(
+            "warning: {} group(s) were not entered: the list is not the whole file",
+            end.not_entered
+        )
+    })
 }
 
 /// Every pointer of the package: no progress shown, nothing to cancel.
@@ -289,6 +464,63 @@ mod tests {
             ]
         );
         // Break it: print the first file of a row only.
+    }
+
+    #[test]
+    fn what_is_left_out_of_a_listing_is_said_in_words() {
+        use energyml_storage::ExternalDataReason;
+        use energyml_storage::browse::ElementType;
+
+        let node = |name: &str, kind| Node {
+            name: name.to_string(),
+            path: format!("/{name}"),
+            kind,
+            attributes: 0,
+            object: None,
+        };
+        let mut grid = ArrayNode::new(vec![18200, 3], ElementType::Float { bits: 64 });
+        grid.chunk = Some(vec![1024, 3]);
+        grid.filters = vec!["shuffle".to_string(), "deflate(4)".to_string()];
+        grid.stored_bytes = Some(120);
+        let group = NodeKind::Group { children: 2 };
+        let refused = NodeKind::Refused(ExternalDataReason::Backend("damaged".to_string()));
+        for (node, inside, said) in [
+            (
+                node("grid", NodeKind::Array(grid)),
+                Inside::Nothing,
+                "grid  double  18200 x 3  blocks of 1024 x 3  shuffle, deflate(4)  120 bytes",
+            ),
+            (
+                node("far", NodeKind::ExternalLink),
+                Inside::Nothing,
+                "far  link to another file, not followed",
+            ),
+            (node("bad", refused), Inside::Nothing, "bad  NOT READ: damaged"),
+            (node("a", group.clone()), Inside::Entered, "a/  2 child(ren)"),
+            (
+                node("b\u{1b}[2J", group),
+                Inside::TooDeep,
+                "b\\u{1b}[2J/  2 child(ren), not entered: deeper than `--depth`",
+            ),
+        ] {
+            assert_eq!(node_line(&node, &inside), said);
+        }
+        let head = Attribute {
+            name: "codes".to_string(),
+            shape: vec![10],
+            element: ElementType::Boolean,
+            count: 10,
+            values: Ok(ArrayValues::U8(vec![1, 0])),
+        };
+        assert_eq!(attribute_line(&head), "codes = 1, 0, and 8 more");
+
+        let mut end = Walked::default();
+        assert_eq!(end_line(&end), None);
+        end.not_entered = 2;
+        assert!(end_line(&end).is_some_and(|line| line.contains("2 group(s)")));
+        end.stopped = Some(Stopped::Nodes(50));
+        assert!(end_line(&end).is_some_and(|line| line.contains("after 50")));
+        // Break it: print a refused node by its name alone, or a name as it is.
     }
 
     #[test]

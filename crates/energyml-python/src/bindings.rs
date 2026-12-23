@@ -10,10 +10,12 @@ use pyo3::exceptions::{PyIOError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 
+use energyml_storage::browse::{Inside, Node, NodeKind};
+
 use crate::session::operations::{self, Input};
 use crate::session::{
-    ArrayRef, Block, CheckReport, Copied, Format, Geometry, Header, Link, Package, PropertyValues, Shape,
-    Summary, Topology, TypeDescription, TypeSummary,
+    ArrayRef, Block, CheckReport, Copied, DataFile, Format, Geometry, Header, Link, Package, PropertyValues,
+    Shape, Summary, Topology, TypeDescription, TypeSummary,
 };
 
 /// A refusal from the library becomes a Python exception, text and all.
@@ -314,6 +316,172 @@ fn shape_into_py<'py>(py: Python<'py>, shape: Shape) -> PyResult<Bound<'py, PyDi
     out.set_item("dimensions", shape.dimensions)?;
     out.set_item("element_type", shape.element_type)?;
     Ok(out)
+}
+
+/// A node of a data file, as a dictionary: `{name, path, kind, attributes, object}`,
+/// and what its kind adds.
+fn node_into_py<'py>(py: Python<'py>, one: Node) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    out.set_item("name", one.name)?;
+    out.set_item("path", one.path)?;
+    out.set_item("kind", one.kind.name())?;
+    out.set_item("attributes", one.attributes)?;
+    out.set_item("object", one.object)?;
+    match one.kind {
+        NodeKind::Group { children } => out.set_item("children", children)?,
+        NodeKind::Array(array) => {
+            out.set_item("shape", array.shape)?;
+            out.set_item("max_shape", array.max_shape)?;
+            out.set_item("count", array.count)?;
+            out.set_item("element_type", array.element.to_string())?;
+            out.set_item("element_bytes", array.element_bytes)?;
+            out.set_item("byte_order", array.byte_order.map(|order| order.to_string()))?;
+            out.set_item("layout", array.layout.to_string())?;
+            out.set_item("chunk", array.chunk)?;
+            out.set_item("filters", array.filters)?;
+            out.set_item("stored_bytes", array.stored_bytes)?;
+            out.set_item("unreadable", array.unreadable)?;
+        }
+        NodeKind::NamedType(element) => out.set_item("element_type", element.to_string())?,
+        NodeKind::Refused(why) => out.set_item("reason", why.to_string())?,
+        _ => {}
+    }
+    Ok(out)
+}
+
+/// A data file, listed and read by its own paths.
+///
+/// What the file really holds, whatever a package says of it: no other file is looked
+/// at, a link to another file is named and not followed, and what cannot be read is
+/// listed with its reason. Raises when the path is not in this file.
+#[pyclass(name = "DataFile", frozen)]
+pub struct PyDataFile {
+    inner: DataFile,
+}
+
+#[pymethods]
+impl PyDataFile {
+    #[new]
+    fn new(path: std::path::PathBuf) -> PyResult<Self> {
+        DataFile::open(path)
+            .map(|inner| PyDataFile { inner })
+            .map_err(failed)
+    }
+
+    fn __repr__(&self) -> String {
+        format!("DataFile({:?})", self.inner.path())
+    }
+
+    /// What is at this path, without reading its values.
+    ///
+    /// Returns `{name, path, kind, attributes, object}`. `kind` is `group` (with
+    /// `children`, a number), `array` (with `shape`, `element_type`, `chunk`,
+    /// `filters`, `stored_bytes`, and `unreadable`, why its values are not read or
+    /// `None`), `symbolic link`, `external link`, `named type` or `refused` (with
+    /// `reason`). `attributes` is their number; two nodes with the same `object` are
+    /// one object at two paths.
+    fn describe<'py>(&self, py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
+        node_into_py(py, self.inner.describe(path).map_err(failed)?)
+    }
+
+    /// The children of a group, by pages of at most 10 000.
+    ///
+    /// Returns `{total, skip, by_name, nodes}`: `total` is how many the group has,
+    /// `nodes` this page, each as `describe` gives it.
+    #[pyo3(signature = (group = "/", skip = 0, limit = 1000))]
+    fn children<'py>(
+        &self,
+        py: Python<'py>,
+        group: &str,
+        skip: usize,
+        limit: usize,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let page = self.inner.children(group, skip, limit).map_err(failed)?;
+        let out = PyDict::new(py);
+        out.set_item("total", page.total)?;
+        out.set_item("skip", page.skip)?;
+        out.set_item("by_name", page.by_name)?;
+        let nodes = page.nodes.into_iter().map(|node| node_into_py(py, node));
+        out.set_item("nodes", nodes.collect::<PyResult<Vec<_>>>()?)?;
+        Ok(out)
+    }
+
+    /// The attributes of what is at this path, each with its first `values` values.
+    ///
+    /// Returns `{total, shown}`, and each of `shown` is `{name, shape, element_type,
+    /// count, values, reason}`: `count` is how many values it holds, and `values` is
+    /// `None` when they are not read, with the `reason`.
+    #[pyo3(signature = (path = "/", values = 64))]
+    fn attributes<'py>(&self, py: Python<'py>, path: &str, values: usize) -> PyResult<Bound<'py, PyDict>> {
+        let found = self.inner.attributes(path, values).map_err(failed)?;
+        let mut shown = Vec::new();
+        for one in found.shown {
+            let row = PyDict::new(py);
+            row.set_item("name", one.name)?;
+            row.set_item("shape", one.shape)?;
+            row.set_item("element_type", one.element.to_string())?;
+            row.set_item("count", one.count)?;
+            let (values, reason) = match one.values {
+                Ok(values) => (Some(block_into_py(py, Block::from(values))?), None),
+                Err(why) => (None, Some(why)),
+            };
+            row.set_item("values", values)?;
+            row.set_item("reason", reason)?;
+            shown.push(row);
+        }
+        let out = PyDict::new(py);
+        out.set_item("total", found.total)?;
+        out.set_item("shown", shown)?;
+        Ok(out)
+    }
+
+    /// Everything under a group, a group before what it holds.
+    ///
+    /// Returns `{nodes, complete, not_entered}`. Each node is as `describe` gives it,
+    /// with its `depth` and `entered`: whether its children follow. A group reached by
+    /// a second path is given again and not entered again. `complete` is false when a
+    /// bound (`depth` groups, `limit` nodes; 64 and a million when left out) or a
+    /// group that cannot be listed left something out.
+    #[pyo3(signature = (group = "/", depth = None, limit = None))]
+    fn walk<'py>(
+        &self,
+        py: Python<'py>,
+        group: &str,
+        depth: Option<usize>,
+        limit: Option<usize>,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let (met, end) = self.inner.walk(group, depth, limit).map_err(failed)?;
+        let mut nodes = Vec::new();
+        for (depth, node, inside) in met {
+            let one = node_into_py(py, node)?;
+            one.set_item("depth", depth)?;
+            one.set_item("entered", inside == Inside::Entered)?;
+            nodes.push(one);
+        }
+        let out = PyDict::new(py);
+        out.set_item("nodes", nodes)?;
+        out.set_item("complete", end.is_complete())?;
+        out.set_item("not_entered", end.not_entered)?;
+        Ok(out)
+    }
+
+    /// Read an array of this file: the flat numpy array, and its dimensions.
+    ///
+    /// `start` and `count` have one figure per axis; left out, the whole array is
+    /// read. With `limit`, a window of more values than that is refused.
+    #[pyo3(signature = (path, start = None, count = None, limit = None))]
+    fn read(
+        &self,
+        py: Python<'_>,
+        path: &str,
+        start: Option<Vec<i64>>,
+        count: Option<Vec<i64>>,
+        limit: Option<usize>,
+    ) -> PyResult<(Py<PyAny>, Vec<i64>)> {
+        let (start, count) = (start.unwrap_or_default(), count.unwrap_or_default());
+        let (shape, block) = self.inner.read(path, &start, &count, limit).map_err(failed)?;
+        Ok((block_into_py(py, block)?, shape.dimensions))
+    }
 }
 
 /// An open EPC package, with its data files.
@@ -1261,6 +1429,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyEpc>()?;
     module.add_class::<PySummary>()?;
     module.add_class::<PyArrayRef>()?;
+    module.add_class::<PyDataFile>()?;
     module.add_function(wrap_pyfunction!(geometry_of, module)?)?;
     module.add_function(wrap_pyfunction!(mesh_of, module)?)?;
     module.add_function(wrap_pyfunction!(properties_of, module)?)?;

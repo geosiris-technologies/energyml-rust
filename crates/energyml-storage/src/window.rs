@@ -166,10 +166,6 @@ pub async fn read_window<S: EnergymlStorage + Sync + ?Sized>(
     let whole = store.array_metadata(location).await?;
     let dims = whole.dimensions.clone();
     let rank = dims.len();
-    let refuse = |reason: String| Error::OutOfBounds {
-        location: address(location),
-        reason,
-    };
     let too_large = |reason: String| Error::TooLarge {
         location: address(location),
         reason,
@@ -180,38 +176,7 @@ pub async fn read_window<S: EnergymlStorage + Sync + ?Sized>(
             "the window bound is zero elements: nothing could be read".into(),
         ));
     }
-    if let Some(axis) = dims.iter().position(|d| *d < 0) {
-        return Err(refuse(format!(
-            "the store reports a negative length on axis {axis}"
-        )));
-    }
-    for (name, given) in [("start", &location.start), ("count", &location.count)] {
-        if !given.is_empty() && given.len() != rank {
-            return Err(refuse(format!(
-                "`{name}` has {} value(s), the array has {rank} axis(es) {dims:?}",
-                given.len()
-            )));
-        }
-    }
-
-    let mut starts = vec![0i64; rank];
-    let mut counts = vec![0i64; rank];
-    for (axis, &length) in dims.iter().enumerate() {
-        let start = location.start.get(axis).copied().unwrap_or(0);
-        if start < 0 || (start >= length && !(length == 0 && start == 0)) {
-            return Err(refuse(format!(
-                "start {start} on axis {axis} is outside the array (length {length})"
-            )));
-        }
-        let count = location.count.get(axis).copied().unwrap_or(length - start);
-        if count < 0 || (count == 0 && length != 0) || count > length - start {
-            return Err(refuse(format!(
-                "count {count} from start {start} on axis {axis} does not fit the array (length {length})"
-            )));
-        }
-        starts[axis] = start;
-        counts[axis] = count;
-    }
+    let (starts, mut counts) = settled(&address(location), &dims, &location.start, &location.count)?;
 
     let mut clipped = false;
     if rank > 0 {
@@ -265,6 +230,55 @@ pub async fn read_window<S: EnergymlStorage + Sync + ?Sized>(
         stats,
         clipped,
     })
+}
+
+/// The window asked, one start and one count per axis: the bounds left empty are
+/// filled in, and [`Error::OutOfBounds`] refuses, with the figures, those that do not
+/// fit the array.
+pub(crate) fn settled(
+    location: &str,
+    dims: &[i64],
+    start: &[i64],
+    count: &[i64],
+) -> Result<(Vec<i64>, Vec<i64>)> {
+    let rank = dims.len();
+    let refuse = |reason: String| Error::OutOfBounds {
+        location: location.to_string(),
+        reason,
+    };
+    if let Some(axis) = dims.iter().position(|d| *d < 0) {
+        return Err(refuse(format!(
+            "the store reports a negative length on axis {axis}"
+        )));
+    }
+    for (name, given) in [("start", start), ("count", count)] {
+        if !given.is_empty() && given.len() != rank {
+            return Err(refuse(format!(
+                "`{name}` has {} value(s), the array has {rank} axis(es) {dims:?}",
+                given.len()
+            )));
+        }
+    }
+
+    let mut starts = vec![0i64; rank];
+    let mut counts = vec![0i64; rank];
+    for (axis, &length) in dims.iter().enumerate() {
+        let first = start.get(axis).copied().unwrap_or(0);
+        if first < 0 || (first >= length && !(length == 0 && first == 0)) {
+            return Err(refuse(format!(
+                "start {first} on axis {axis} is outside the array (length {length})"
+            )));
+        }
+        let many = count.get(axis).copied().unwrap_or(length - first);
+        if many < 0 || (many == 0 && length != 0) || many > length - first {
+            return Err(refuse(format!(
+                "count {many} from start {first} on axis {axis} does not fit the array (length {length})"
+            )));
+        }
+        starts[axis] = first;
+        counts[axis] = many;
+    }
+    Ok((starts, counts))
 }
 
 /// How an error names an array: the ETP address when it has one, the file and

@@ -8,8 +8,9 @@
 //! the others (ADR-0057), and no EnergyML pointer needs it: the pointer says which
 //! file and which path. It is refused, by name, for that array alone (ADR-0058).
 //!
-//! [`Opened`] is the one door: every dataset the backend opens, and every path it
-//! writes under, is judged here **before** the library is asked for it.
+//! [`Opened`] is the one door: every dataset the backend opens, every group it lists,
+//! every object it describes, and every path it writes under, is judged here **before**
+//! the library is asked for it.
 //!
 //! # What judging touches
 //!
@@ -28,6 +29,11 @@
 //! through it, and only its links that are not ordinary ones are kept - none, in
 //! nearly every file. However many datasets are read, no link is read twice; see
 //! [`links_read`]. A dataset already accepted is not judged again.
+//!
+//! Listing the contents of a file (`super::browse`) reads the links of a group once
+//! more, to keep them in the order of their names: those of the last group listed,
+//! and only up to [`LINKS_KEPT`]. A larger group is read again for each page, in the
+//! order of the file.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -39,6 +45,13 @@ use hdf5::{LinkType, LocationType};
 
 use super::external;
 use crate::error::{Error, ExternalDataReason, FileReference, Result};
+
+/// The most links of one group kept from one page to the next, per open file.
+const LINKS_KEPT: usize = 250_000;
+
+/// The most accepted datasets remembered per open file. One past them is judged again
+/// each time it is opened.
+const ACCEPTED_KEPT: usize = 65_536;
 
 /// How many links have been listed in this process.
 static LINKS_READ: AtomicU64 = AtomicU64::new(0);
@@ -72,6 +85,23 @@ struct Judged {
 pub(super) struct Opened {
     file: hdf5::File,
     judged: Arc<Mutex<Judged>>,
+    /// The last group listed.
+    listed: Arc<Mutex<Option<Listed>>>,
+}
+
+/// The links of one group, by name.
+struct Listed {
+    group: String,
+    links: Vec<(String, LinkType)>,
+}
+
+/// Some of the links of a group.
+pub(super) struct Links {
+    /// How many the group has.
+    pub(super) total: usize,
+    /// Whether they are in the order of their names, or of the file.
+    pub(super) by_name: bool,
+    pub(super) page: Vec<(String, LinkType)>,
 }
 
 impl Opened {
@@ -79,6 +109,7 @@ impl Opened {
         Self {
             file,
             judged: Arc::default(),
+            listed: Arc::default(),
         }
     }
 
@@ -96,16 +127,89 @@ impl Opened {
         } else {
             self.judge_dataset(&mut judged, file, path_in_file)?
         };
-        dataset.ok_or_else(|| Error::ExternalData {
-            location: file.display().to_string(),
-            reason: ExternalDataReason::PathMissing(path_in_file.to_string()),
-        })
+        dataset.ok_or_else(|| absent(file, path_in_file))
     }
 
     /// Whether this path stays in the file, for a **write**: a group on the way
     /// that is a link to another file would put the values there.
     pub(super) fn check_path(&self, file: &Path, path_in_file: &str) -> Result<()> {
         self.judge_links(&mut self.judged(), file, path_in_file, path_in_file)
+    }
+
+    /// What the file holds at this path, once the path is known to stay in it.
+    pub(super) fn object(&self, file: &Path, path_in_file: &str) -> Result<hdf5::LocationInfo> {
+        self.check_path(file, path_in_file)?;
+        self.file
+            .loc_info_by_name(path_in_file)
+            // A link that is there and an object that cannot be read are not an absence.
+            .map_err(|why| match self.file.link_exists(path_in_file) {
+                true => external(file, path_in_file, ExternalDataReason::Backend(why.to_string())),
+                false => absent(file, path_in_file),
+            })
+    }
+
+    /// The group at this path.
+    pub(super) fn group_at(&self, file: &Path, path_in_file: &str) -> Result<hdf5::Group> {
+        if self.object(file, path_in_file)?.loc_type != LocationType::Group {
+            let why = "this is not a group".to_string();
+            return Err(external(file, path_in_file, ExternalDataReason::Backend(why)));
+        }
+        self.group(path_in_file)
+            .map_err(|why| external(file, path_in_file, ExternalDataReason::Backend(why.to_string())))
+    }
+
+    /// The kind of the link that bears this name in a group, `None` when there is
+    /// none. `group` is a path that ends without a separator, empty for the root.
+    pub(super) fn link(&self, file: &Path, group: &str, name: &str) -> Result<Option<LinkType>> {
+        let here = self.group_at(file, if group.is_empty() { "/" } else { group })?;
+        if !here.link_exists(name) {
+            return Ok(None);
+        }
+        let mut judged = self.judged();
+        if !judged.groups.contains_key(group) {
+            let odd = links_not_hard(&here).map_err(|why| cannot_tell(file, group, &why))?;
+            judged.groups.insert(group.to_string(), odd);
+        }
+        Ok(Some(
+            judged.groups[group].get(name).copied().unwrap_or(LinkType::Hard),
+        ))
+    }
+
+    /// `limit` links of a group, from the `skip`-th on, with their kind. None is
+    /// followed.
+    pub(super) fn links(&self, file: &Path, group: &str, skip: usize, limit: usize) -> Result<Links> {
+        let fail = |why: hdf5::Error| external(file, group, ExternalDataReason::Backend(why.to_string()));
+        let here = self.group_at(file, group)?;
+        let total = links_in(&here).map_err(fail)?;
+        if total > LINKS_KEPT {
+            return Ok(Links {
+                total,
+                by_name: false,
+                page: page_of(&here, skip, limit).map_err(fail)?,
+            });
+        }
+        let mut listed = self.listed.lock().unwrap_or_else(PoisonError::into_inner);
+        if listed.as_ref().is_none_or(|last| last.group != group) {
+            let mut links = page_of(&here, 0, LINKS_KEPT + 1).map_err(fail)?;
+            if links.len() != total {
+                let why = format!(
+                    "this group says it has {total} children and lists {}",
+                    links.len()
+                );
+                return Err(external(file, group, ExternalDataReason::Backend(why)));
+            }
+            links.sort_by(|a, b| a.0.cmp(&b.0));
+            *listed = Some(Listed {
+                group: group.to_string(),
+                links,
+            });
+        }
+        let links = listed.as_ref().map_or(&[][..], |last| last.links.as_slice());
+        Ok(Links {
+            total,
+            by_name: true,
+            page: links.iter().skip(skip).take(limit).cloned().collect(),
+        })
     }
 
     fn judged(&self) -> MutexGuard<'_, Judged> {
@@ -140,7 +244,9 @@ impl Opened {
                 todo.extend(sources(&source, file, path_in_file)?);
             }
         }
-        judged.datasets.extend(fresh);
+        if judged.datasets.len() < ACCEPTED_KEPT {
+            judged.datasets.extend(fresh);
+        }
         Ok(Some(dataset))
     }
 
@@ -228,6 +334,33 @@ impl Opened {
     }
 }
 
+/// How many links a group has.
+pub(super) fn links_in(group: &hdf5::Group) -> hdf5::Result<usize> {
+    match group.len() {
+        // Also what the binding answers when it cannot tell.
+        0 => match page_of(group, 0, 1)?.is_empty() {
+            true => Ok(0),
+            false => Err("the number of its children cannot be told".into()),
+        },
+        some => Ok(usize::try_from(some).unwrap_or(usize::MAX)),
+    }
+}
+
+/// `limit` links of a group from the `skip`-th on, in the order of the file.
+fn page_of(group: &hdf5::Group, skip: usize, limit: usize) -> hdf5::Result<Vec<(String, LinkType)>> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let (_, page) = group.iter_visit_default((0, Vec::new()), |_, name, link, state| {
+        if state.0 >= skip {
+            state.1.push((name.to_string(), link.link_type));
+        }
+        state.0 += 1;
+        state.1.len() < limit
+    })?;
+    Ok(page)
+}
+
 /// The links of a group that are not hard links, by name.
 fn links_not_hard(group: &hdf5::Group) -> hdf5::Result<HashMap<String, LinkType>> {
     let (found, read) = group.iter_visit_default((HashMap::new(), 0), |_, name, link, state| {
@@ -272,6 +405,13 @@ fn sources(dataset: &hdf5::Dataset, file: &Path, asked: &str) -> Result<Vec<Stri
     Ok(sources)
 }
 
+fn absent(file: &Path, path_in_file: &str) -> Error {
+    Error::ExternalData {
+        location: file.display().to_string(),
+        reason: ExternalDataReason::PathMissing(path_in_file.to_string()),
+    }
+}
+
 fn refused(file: &Path, path_in_file: &str, reference: FileReference, target: Option<String>) -> Error {
     external(
         file,
@@ -287,4 +427,37 @@ fn cannot_tell(file: &Path, path_in_file: &str, why: &hdf5::Error) -> Error {
         path_in_file,
         ExternalDataReason::Backend(format!("cannot tell whether these values are in the file: {why}")),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A group too large to keep is read page by page in the order of the file: the
+    /// pages, end to end, are the group.
+    #[test]
+    fn the_pages_of_a_group_are_the_group_whatever_their_size() {
+        let path = std::env::temp_dir().join(format!("energyml-h5-pages-{}.h5", std::process::id()));
+        let file = hdf5::File::create(&path).expect("a file");
+        for n in 0..25 {
+            file.create_group(&format!("g{n:02}")).expect("a group");
+        }
+        assert_eq!(links_in(&file).expect("a count"), 25);
+        let whole = page_of(&file, 0, usize::MAX).expect("the links");
+        assert_eq!(whole.len(), 25);
+        for size in [1, 7, 25, 40] {
+            let mut read = Vec::new();
+            while read.len() < whole.len() {
+                let page = page_of(&file, read.len(), size).expect("a page");
+                assert!(!page.is_empty() && page.len() <= size, "pages of {size}");
+                read.extend(page);
+            }
+            assert_eq!(read, whole, "pages of {size}");
+        }
+        assert!(page_of(&file, 25, 7).expect("a page").is_empty());
+        assert!(page_of(&file, 0, 0).expect("a page").is_empty());
+        file.close().expect("closed");
+        let _ = std::fs::remove_file(&path);
+        // Break it: start the page at `state.0 > skip`.
+    }
 }

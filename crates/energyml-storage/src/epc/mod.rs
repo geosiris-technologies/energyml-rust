@@ -2554,6 +2554,17 @@ impl EpcStore {
         self.search_array(location).map(|(_, resolution)| resolution)
     }
 
+    /// One data file, to list what it really holds and read it **by its own paths**,
+    /// with the backends of this store: see [`crate::browse`].
+    ///
+    /// The other direction of [`EpcStore::read_array`]: no object is asked, no other
+    /// file is looked at, and nothing is recorded or remembered of the answer. `file`
+    /// is a path the caller knows, such as [`Resolution::path`], not a name the
+    /// package writes.
+    pub fn data_file(&self, file: impl Into<PathBuf>) -> Result<crate::browse::DataFile<'_>> {
+        self.backends.data_file(file)
+    }
+
     /// Do something with an array's file, and if that fails, **look harder**.
     ///
     /// The two-speed shape the whole resolution rests on: the guess costs

@@ -103,3 +103,5 @@
 - [0057 A name in a document is not followed to another machine](adr/0057-a-name-in-a-document-is-not-followed-to-another-machine.md)
 - [0058 A data file is not followed into another file](adr/0058-a-data-file-is-not-followed-into-another-file.md)
 - [0059 The name of a data file is relative, and each array has its own](adr/0059-the-name-of-a-data-file-is-relative-and-each-array-has-its-own.md)
+- [0060 The contents of a data file are read from it alone, by pages](adr/0060-the-contents-of-a-data-file.md)
+- [0061 An interpretation sketch written as objects](adr/0061-an-interpretation-sketch-written-as-objects.md)

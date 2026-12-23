@@ -108,6 +108,7 @@ energyml repair model.epc --apply broken/ --out fixed.epc
 energyml relabel model.epc --package resqml --schema-version 2.2_dev3 -o fixed.epc
 energyml h5 model.epc                              # where each array really is
 energyml h5 model.epc --fix fixed.epc
+energyml h5 model.h5 --list                        # what the data file itself holds
 energyml rename model.epc --to survey.h5           # the quote: fields, objects, relationships
 energyml rename model.epc --to survey.h5 --apply   # and the file itself
 energyml extract model.epc --select choice.json --out part.epc --dry-run

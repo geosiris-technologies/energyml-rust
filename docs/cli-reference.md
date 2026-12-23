@@ -21,7 +21,7 @@ Built with the features: `hdf5`, `png`. How each command is used, with examples,
 - [`energyml docs`](#energyml-docs) - Write the model's documentation as JSON - every type, field and value, with the `xsd:documentation`, one file per (package, version)
 - [`energyml repair`](#energyml-repair) - Work on the parts no parser will touch: list them, take their bytes out, put repaired bytes back
 - [`energyml graph`](#energyml-graph) - Export the reference graph, for something else to draw
-- [`energyml h5`](#energyml-h5) - Say where each array's numbers really are, and fix the package to agree
+- [`energyml h5`](#energyml-h5) - Say where each array's numbers really are, fix the package to agree, or list a data file
 - [`energyml relabel`](#energyml-relabel) - Correct the schema version a package's parts declare, without reading what they hold
 - [`energyml extract`](#energyml-extract) - Cut a package down to a chosen set of objects, and say what that cost
 - [`energyml rename`](#energyml-rename) - Rename the external data file a package points at - the fields, the relationships and the file itself, or refuse
@@ -62,7 +62,7 @@ Commands:
   docs        Write the model's documentation as JSON - every type, field and value, with the `xsd:documentation`, one file per (package, version)
   repair      Work on the parts no parser will touch: list them, take their bytes out, put repaired bytes back
   graph       Export the reference graph, for something else to draw
-  h5          Say where each array's numbers really are, and fix the package to agree
+  h5          Say where each array's numbers really are, fix the package to agree, or list a data file
   relabel     Correct the schema version a package's parts declare, without reading what they hold
   extract     Cut a package down to a chosen set of objects, and say what that cost
   rename      Rename the external data file a package points at - the fields, the relationships and the file itself, or refuse
@@ -1221,13 +1221,13 @@ Options:
 ## `energyml h5`
 
 ```text
-Say where each array's numbers really are, and fix the package to agree
+Say where each array's numbers really are, fix the package to agree, or list a data file
 
 Usage: energyml h5 [OPTIONS] <FILE>
 
 Arguments:
   <FILE>
-          The EPC file
+          The EPC file; with `--list`, the data file itself (`model.h5`)
 
 Options:
       --fix <OUT.epc>
@@ -1246,6 +1246,23 @@ Options:
           Ask for a path for every file the search could not find.
           
           Off by default so the command is usable in a script. With it, anything still missing is asked for by name, once, and what you type is used for the rest of the run.
+
+      --list
+          List what a data file holds: groups, arrays, links, with shapes and types.
+          
+          FILE is then the data file, not the package, and it is read alone: an array no object points at is listed too, and a link to another file is named and not followed. What cannot be read is listed with the reason.
+
+      --group <PATH>
+          With `--list`: start at this group instead of the root
+
+      --depth <N>
+          With `--list`: how many groups deep to go; 1 lists the group alone. By default 64
+
+      --limit <N>
+          With `--list`: stop after this many entries, and say so. By default 1000000
+
+      --attributes
+          With `--list`: also give the attributes, each with its first values
 
       --lenient
           Read parts that break the schema instead of refusing them.

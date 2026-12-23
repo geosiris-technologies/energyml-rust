@@ -159,6 +159,40 @@ back as one location per part, each carrying its own flat `StartIndex` and
 `Count`. A reader that cannot take a flat range of a multi-dimensional dataset
 refuses by name; it never reads the whole dataset once per part.
 
+## What a data file really holds: `energyml h5 --list`
+
+A package lists what its objects point at. Its data file may hold more: arrays of an
+object that was removed, a table nobody refers to. `--list` takes the **data file**
+itself, not the package:
+
+```sh
+energyml h5 model.h5 --list                          # everything, by group
+energyml h5 model.h5 --list --group /RESQML --depth 1
+energyml h5 model.h5 --list --attributes             # with the first values of the attributes
+```
+
+```text
+/
+  RESQML/  2 child(ren)
+    points_patch0  double  18200 x 3  blocks of 1024 x 3  shuffle, deflate(6)  240113 bytes
+    table  compound (depth: double, code: int32)  40  640 bytes  values not read: ...
+  archive_2024  link to another file, not followed
+  shortcut  symbolic link, not followed
+```
+
+- **The file is read alone.** No other file of the folder is looked at, and a path that
+  is not in this file is an error, even when a file beside it holds that path.
+- **Nothing is skipped.** A link, an array whose values are in another file, an object that
+  cannot be read, a type that is not decoded: each has its line, with the reason.
+- **What is cut is said**, on stderr: a group deeper than `--depth`, more entries than
+  `--limit`. A group reached by two paths is listed once, and named at the second.
+- A symbolic link is not entered by the list. `--group` accepts its path, when the file has
+  no link to another file (see [Names that are not followed](#names-that-are-not-followed)).
+- An attribute is read up to 16 MiB, or 256 texts of variable length; past that its type and
+  its size are given, not its values.
+
+The decision is in [ADR 0060](adr/0060-the-contents-of-a-data-file.md).
+
 ## From the library
 
 - `ExternalFiles::offer(path)` and `ExternalFiles::set(name, path)` (through
@@ -177,6 +211,12 @@ refuses by name; it never reads the whole dataset once per part.
   The functions of `energyml_storage::repair` take that list: `survey_of` (what
   `energyml h5` prints), `probe` (how many arrays a file holds, before designating it),
   `plan_of`, then `apply`, and `revert` to undo it.
+- `EpcStore::data_file(path)`, or `Backends::data_file(path)` without a package, opens one
+  file by its own paths (`energyml_storage::browse`): `children(group, skip, limit)` gives a
+  group by pages, `describe(path)` one entry, `attributes(path, values)` its attributes,
+  `read(path, start, count, limits)` a window of an array **of this file**, and `walk` the
+  whole tree, with a depth, a number of nodes, and a way to stop. Without the `hdf5` feature
+  each file is refused as `FeatureNotEnabled`, never listed empty.
 - `EpcStore::forget_data_files()` is "try again": the search starts afresh. Designating
   a file does it.
 

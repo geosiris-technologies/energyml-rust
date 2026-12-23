@@ -16,6 +16,8 @@ mod agnostic;
 mod array_shape;
 mod array_text;
 mod attachments;
+mod browse;
+mod browse_hdf5;
 mod byte_order;
 mod change_journal;
 mod contract_epc;

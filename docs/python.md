@@ -49,7 +49,7 @@ Out of scope on purpose: ETP. For a remote dataspace use the [`retp`](https://gi
 | module | what is in it |
 |---|---|
 | `energyml.rust.storage` | the abstraction above every store; `Epc` is its first subclass |
-| `energyml.rust.epc` | open, read, edit and write an EPC and its HDF5 files; ask its catalogue questions |
+| `energyml.rust.epc` | open, read, edit and write an EPC and its HDF5 files; ask its catalogue questions; look inside a data file (`DataFile`) |
 | `energyml.rust.model` | the generated model by reflection: which types exist, what they hold, an empty object of one |
 | `energyml.rust.resqml` | geometry of a representation, values on it, export |
 | `energyml.rust.operations` | every operation of `energyml-build`, by name: `operations`, `describe`, `plan`, `create` |
@@ -165,6 +165,33 @@ dtype decides what is written (float32/64, int8-64, uint8-64); anything else is
 refused by name. A shape that disagrees with the number of values is refused,
 naming both counts.
 
+### What a data file really holds
+
+`DataFile` lists an HDF5 file by its own paths, with or without a package (what
+`energyml h5 --list` prints):
+
+```python
+from energyml.rust.epc import DataFile
+
+file = DataFile("model.h5")
+page = file.children("/RESQML", skip=0, limit=1000)     # {"total", "skip", "by_name", "nodes"}
+for node in page["nodes"]:
+    print(node["path"], node["kind"], node.get("shape"), node.get("element_type"))
+
+file.describe("/RESQML/points")         # one of them: chunk, filters, stored_bytes, unreadable...
+file.attributes("/", values=64)         # {"total", "shown": [{"name", "count", "values", "reason"}, ...]}
+file.walk("/", depth=3)                 # {"nodes", "complete", "not_entered"}: the tree, each with its "depth"
+values, dimensions = file.read("/RESQML/points", start=[1, 0], count=[1, 3])
+```
+
+Only that file is read: a path it does not hold raises, whatever a file beside it
+holds. `read_array` of an open package, on the other hand, looks for the array in the
+folder ([Where the arrays are looked for](array-files.md)). Nothing is left out in
+silence: a link is a node of kind `symbolic link` or `external link` and is not
+followed, an object that cannot be read is `refused` with its `reason`, an array whose
+type is not decoded says so in `unreadable`, and `complete` is false when a bound of
+`walk` cut something.
+
 ## Geometry, properties and export
 
 ```python
@@ -276,7 +303,7 @@ made["notes"], made["invalid"], made["replaced"]
 
 **One door, nothing written per operation.** The about eighty-five operations of
 `energyml-build` - `crs`, `grid`, `seismic-horizon`,
-`seismic-horizons`, `well-markers`, `fault-sticks`, `fault-polygons` (see
+`seismic-horizons`, `well-markers`, `fault-sticks`, `fault-polygons`, `sketch-commit` (see
 [Importing interpretation exports](interpretation-exports.md)),
 `wells-and-properties-from-table` and every one added later - are reached by
 name through these four functions: an operation declares what it takes and asks,

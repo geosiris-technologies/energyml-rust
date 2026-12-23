@@ -163,7 +163,7 @@ enum Command {
     Repair(RepairArgs),
     /// Export the reference graph, for something else to draw.
     Graph(GraphArgs),
-    /// Say where each array's numbers really are, and fix the package to agree.
+    /// Say where each array's numbers really are, fix the package to agree, or list a data file.
     H5(h5::H5Args),
     /// Correct the schema version a package's parts declare, without reading
     /// what they hold.

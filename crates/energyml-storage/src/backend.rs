@@ -63,6 +63,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::array::{ArrayBuffer, ArrayData, ArrayLocation, ArrayMetadata, ByteOrder};
+use crate::browse::{ArrayBrowser, DataFile};
 use crate::error::{Error, ExternalDataReason, Result};
 use crate::external_name;
 
@@ -127,6 +128,14 @@ pub trait ArrayBackend: Send + Sync {
     /// a backend that has nothing to open.
     fn opens(&self, _file: &Path) -> Result<()> {
         Ok(())
+    }
+
+    /// What lists the contents of a file of this format, when this backend can.
+    ///
+    /// `None` by default, and said by name to who asks: reading an array at a path
+    /// one knows and listing what a file holds are two abilities.
+    fn browser(&self) -> Option<&dyn ArrayBrowser> {
+        None
     }
 
     /// Which end of a multi-byte number this dataset writes first, when the
@@ -822,6 +831,32 @@ impl Backends {
     /// The backend of this rank.
     pub(crate) fn at(&self, rank: usize) -> Option<&dyn ArrayBackend> {
         self.entries.get(rank).map(|backend| backend.as_ref())
+    }
+
+    /// One data file, to list and to read **by its own paths**: see [`crate::browse`].
+    ///
+    /// `file` is the caller's word, used as given. A name read in a package is not
+    /// one: it goes through [`ExternalFiles`] first, which judges it.
+    ///
+    /// The file is not opened here. Refused when no backend takes it, and by the name
+    /// of the missing capability when this build has none.
+    pub fn data_file(&self, file: impl Into<PathBuf>) -> Result<DataFile<'_>> {
+        let file = file.into();
+        let reason = match self.entries.iter().find(|backend| backend.handles(None, &file)) {
+            Some(backend) => return Ok(DataFile::new(backend.as_ref(), file)),
+            None if self.entries.is_empty() || has_hdf5_extension(&file) => {
+                ExternalDataReason::FeatureNotEnabled {
+                    feature: "hdf5",
+                    mime: None,
+                }
+            }
+            None if !on_disk(&file) => ExternalDataReason::FileMissing,
+            None => ExternalDataReason::Backend("no backend of this build reads this file".to_string()),
+        };
+        Err(Error::ExternalData {
+            location: file.display().to_string(),
+            reason,
+        })
     }
 
     /// Whether anything at all can read an array.
