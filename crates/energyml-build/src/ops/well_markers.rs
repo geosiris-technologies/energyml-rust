@@ -632,15 +632,9 @@ fn cell<'t>(table: &'t Table, rank: usize, bound: &Bound<'_>) -> Option<&'t str>
     Some(text)
 }
 
-/// Where a row is, for a refusal: its file line when the format says it.
+/// Where a row is, for a refusal: the table's own door.
 fn place(table: &Table, rank: usize) -> String {
-    match table
-        .column(ruled::LINE_COLUMN)
-        .and_then(|at| table.rows[rank].get(at))
-    {
-        Some(line) => format!("line {}", line.trim()),
-        None => format!("data row {}", rank + 1),
-    }
+    table.place(rank)
 }
 
 /// A number from a cell. A cell that is not one is a refusal, never a gap:

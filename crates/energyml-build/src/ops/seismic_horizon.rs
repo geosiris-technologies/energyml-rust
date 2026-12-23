@@ -948,15 +948,9 @@ impl Read {
         }
     }
 
-    /// Where a row is, for a refusal: its file line when the format says it.
+    /// Where a row is, for a refusal: the table's own door.
     pub(super) fn place(&self, row: usize) -> String {
-        match self {
-            Read::Export(export) => match export.record.lines.get(row) {
-                Some(line) => format!("line {line}"),
-                None => format!("data row {}", row + 1),
-            },
-            Read::Table(_) => format!("data row {}", row + 1),
-        }
+        self.table().place(row)
     }
 }
 

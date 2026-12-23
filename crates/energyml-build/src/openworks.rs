@@ -440,6 +440,7 @@ impl Draft {
                 name: name.to_string(),
                 headers: headers.to_vec(),
                 rows: self.rows,
+                lines: self.lines.clone(),
                 dialect: Dialect {
                     separator: delimiter.unwrap_or(' '),
                     comment: Some('#'),

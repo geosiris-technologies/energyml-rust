@@ -468,8 +468,10 @@ impl Ruled {
             LEGEND_COLUMN.to_string(),
         ]);
         let mut rows = Vec::new();
+        let mut lines = Vec::new();
         for block in &self.blocks {
             for row in &block.rows {
+                lines.push(row.line);
                 let mut cells = row.cells.clone();
                 cells.push(block.title.clone());
                 cells.push(row.line.to_string());
@@ -481,6 +483,7 @@ impl Ruled {
             name: self.name.clone(),
             headers,
             rows,
+            lines,
             dialect: Dialect {
                 separator: ' ',
                 comment: None,

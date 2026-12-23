@@ -1026,9 +1026,9 @@ fn rows_by_depth(
             return Err(Refusal::on(
                 "table",
                 format!(
-                    "`{}`: line {} has `{cell}` where a measured depth is wanted, which is not a number",
+                    "`{}`: {} has `{cell}` where a measured depth is wanted, which is not a number",
                     hole.title,
-                    rank + 1
+                    table.place(*rank)
                 ),
             ));
         };
@@ -1040,12 +1040,12 @@ fn rows_by_depth(
             return Err(Refusal::on(
                 "table",
                 format!(
-                    "`{}`: two rows state the measured depth {} (lines {} and {}) - a frame's nodes are distinct, \
+                    "`{}`: two rows state the measured depth {} ({} and {}) - a frame's nodes are distinct, \
                      and which of the two holds cannot be guessed",
                     hole.title,
                     pair[0].0,
-                    pair[0].1 + 1,
-                    pair[1].1 + 1
+                    table.place(pair[0].1),
+                    table.place(pair[1].1)
                 ),
             ));
         }

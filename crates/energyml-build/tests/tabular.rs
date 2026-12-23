@@ -78,6 +78,26 @@ fn a_row_that_does_not_line_up_is_refused_by_its_line() {
 }
 
 #[test]
+fn every_kept_row_knows_the_line_an_editor_shows() {
+    // Break it: push `at` nowhere in `finish` (or number rows by rank): the
+    // lines below become 1, 2, 3 and this fails.
+    //
+    // Line 1 comment, 2 header, 3 blank, 4 first row (its quoted field runs on
+    // to line 5), 6 second row.
+    let text = "# note\na,b\n\n1,\"x\ny\"\n2,z\n";
+    let table = tabular::read("t.csv", text, Dialect::default()).expect("reads");
+    assert_eq!(table.rows.len(), 2);
+    assert_eq!(table.lines, vec![4, 6]);
+    assert_eq!(table.line_of(1), Some(6));
+    assert_eq!(table.line_of(2), None);
+    assert_eq!(table.place(0), "line 4");
+    // A table not born from a text says its rank, honestly named a row.
+    let mut bare = table.clone();
+    bare.lines.clear();
+    assert_eq!(bare.place(1), "row 2");
+}
+
+#[test]
 fn two_columns_of_one_name_are_refused() {
     // Matching a template is done **by column name**: two
     // columns of the same name cannot be told apart, so the file is

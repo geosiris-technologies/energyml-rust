@@ -1513,7 +1513,43 @@ F1,0,0,100,0,2
 F1,0,0,100,1.5,3
 ";
     let why = plan(&bag(text, &passes()), json!({ "sourceEpsg": 2154 })).expect_err("a refusal");
-    assert!(why.contains("overlap") && why.contains("lines 1 and 2"), "{why}");
+    // Header is line 1, the two passes are lines 2 and 3 of the file.
+    assert!(
+        why.contains("overlap") && why.contains("line 2 and line 3"),
+        "{why}"
+    );
+}
+
+/// A file with a comment, a header, a blank line and a quoted field that runs on
+/// two lines: the line a text editor shows is not the rank among the rows.
+const BUSY: &str = "# survey export
+SONDAGE,X,Y,Z_MNT,DEB,PROF,NOTE
+
+F1,0,0,100,0,2,\"first pass
+checked twice\"
+F1,0,0,100,1.5,3,ok
+";
+
+#[test]
+fn a_refusal_names_the_line_an_editor_shows() {
+    // Break it: go back to `rank + 1` in `wells_from_table.rs` (or drop `lines`
+    // from `tabular::finish`): the overlap then names "line 1 and line 2" or
+    // "row 1 and row 2", and this fails.
+    //
+    // The passes are on lines 4 (the quoted field runs on to line 5) and 6.
+    let why = plan(&bag(BUSY, &passes()), json!({ "sourceEpsg": 2154 })).expect_err("a refusal");
+    assert!(
+        why.contains("overlap") && why.contains("line 4 and line 6"),
+        "{why}"
+    );
+}
+
+#[test]
+fn a_bad_number_names_the_line_an_editor_shows() {
+    // Break it: same as above; the old numbering said line 2, the rank of the row.
+    let text = BUSY.replace("1.5,3,ok", "1.5,oops,ok");
+    let why = plan(&bag(&text, &passes()), json!({ "sourceEpsg": 2154 })).expect_err("a refusal");
+    assert!(why.contains("line 6 has `oops`"), "{why}");
 }
 
 #[test]
@@ -1523,7 +1559,8 @@ F1,0,0,100,3,2
 ";
     let why = plan(&bag(text, &passes()), json!({ "sourceEpsg": 2154 })).expect_err("a refusal");
     assert!(
-        why.contains("line 1 ") && why.contains("top lies above its base"),
+        // Header is line 1, so the pass is line 2.
+        why.contains("line 2 ") && why.contains("top lies above its base"),
         "{why}"
     );
 }

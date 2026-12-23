@@ -170,9 +170,30 @@ pub struct Table {
     pub rows: Vec<Vec<String>>,
     /// How it was read.
     pub dialect: Dialect,
+    /// The file's line number (the one a text editor shows, from 1) of each
+    /// row, in the order of `rows`. **Empty when the table was not read from a
+    /// text that knows its lines**: [`Table::line_of`] then says nothing and
+    /// [`Table::place`] falls back to the rank of the row.
+    pub lines: Vec<usize>,
 }
 
 impl Table {
+    /// The file line of the row of this rank, when the table knows it.
+    pub fn line_of(&self, rank: usize) -> Option<usize> {
+        self.lines.get(rank).copied()
+    }
+
+    /// Where a row is, for a refusal or a finding: `line N` (the file's line)
+    /// when known, `row N` (its rank among the rows, from 1) when the table
+    /// was not born from a text. **The one door to name a row**: an operation
+    /// never writes `rank + 1` itself, which is neither of the two.
+    pub fn place(&self, rank: usize) -> String {
+        match self.line_of(rank) {
+            Some(line) => format!("line {line}"),
+            None => format!("row {}", rank + 1),
+        }
+    }
+
     /// The rank of a column by its name, ignoring case and edge
     /// spaces.
     pub fn column(&self, name: &str) -> Option<usize> {
@@ -246,6 +267,7 @@ fn finish(
 ) -> Result<Table, Refused> {
     let width = headers.len();
     let mut kept = Vec::new();
+    let mut lines = Vec::new();
     for (at, cells) in rows {
         if cells.len() != width {
             return Err(Refused::flat(format!(
@@ -255,12 +277,14 @@ fn finish(
             )));
         }
         kept.push(cells);
+        lines.push(at);
     }
     Ok(Table {
         name: name.to_string(),
         headers,
         rows: kept,
         dialect,
+        lines,
     })
 }
 

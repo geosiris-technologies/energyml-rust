@@ -1394,8 +1394,8 @@ fn one_number(table: &Table, rows: &[usize], column: usize, what: &str, title: &
         }
         let Some(value) = table.dialect.number(cell) else {
             return Err(format!(
-                "`{title}`: line {} has `{}` where the {what} is wanted, which is not a number",
-                rank + 1,
+                "`{title}`: {} has `{}` where the {what} is wanted, which is not a number",
+                table.place(*rank),
                 cell.trim()
             ));
         };
@@ -1403,10 +1403,10 @@ fn one_number(table: &Table, rows: &[usize], column: usize, what: &str, title: &
             None => found = Some((value, *rank)),
             Some((seen, at)) if (seen - value).abs() > f64::EPSILON => {
                 return Err(format!(
-                    "`{title}`: the {what} is stated twice and differently - {seen} on line {} and {value} on line {}; \
+                    "`{title}`: the {what} is stated twice and differently - {seen} on {} and {value} on {}; \
                      a wellhead has one position, and averaging would be this importer deciding",
-                    at + 1,
-                    rank + 1
+                    table.place(at),
+                    table.place(*rank)
                 ));
             }
             _ => {}
@@ -1438,8 +1438,8 @@ fn depths(table: &Table, rows: &[usize], column: usize, title: &str) -> Result<V
         }
         let Some(value) = table.dialect.number(cell) else {
             return Err(format!(
-                "`{title}`: line {} has `{}` where a measured depth is wanted, which is not a number",
-                rank + 1,
+                "`{title}`: {} has `{}` where a measured depth is wanted, which is not a number",
+                table.place(*rank),
                 cell.trim()
             ));
         };
@@ -1452,11 +1452,11 @@ fn depths(table: &Table, rows: &[usize], column: usize, title: &str) -> Result<V
     for pair in found.windows(2) {
         if (pair[0].0 - pair[1].0).abs() <= f64::EPSILON {
             return Err(format!(
-                "`{title}`: two rows state the measured depth {} (lines {} and {}) - a frame's nodes are distinct, \
+                "`{title}`: two rows state the measured depth {} ({} and {}) - a frame's nodes are distinct, \
                  and which of the two holds cannot be guessed",
                 pair[0].0,
-                pair[0].1 + 1,
-                pair[1].1 + 1
+                table.place(pair[0].1),
+                table.place(pair[1].1)
             ));
         }
     }
@@ -1512,8 +1512,8 @@ pub(crate) fn intervals(
         }
         table.dialect.number(cell).map(Some).ok_or_else(|| {
             format!(
-                "`{title}`: line {} has `{}` where the {what} is wanted, which is not a number",
-                rank + 1,
+                "`{title}`: {} has `{}` where the {what} is wanted, which is not a number",
+                table.place(rank),
                 cell.trim()
             )
         })
@@ -1529,16 +1529,16 @@ pub(crate) fn intervals(
             // can be guessed from its neighbours.
             if from.is_some() || to.is_some() {
                 return Err(format!(
-                    "`{title}`: line {} states one end of its pass and not the other, so where it lies cannot be read",
-                    rank + 1
+                    "`{title}`: {} states one end of its pass and not the other, so where it lies cannot be read",
+                    table.place(*rank)
                 ));
             }
             continue;
         };
         if from >= to {
             return Err(format!(
-                "`{title}`: line {} runs from {from} down to {to} - a pass's top lies above its base",
-                rank + 1
+                "`{title}`: {} runs from {from} down to {to} - a pass's top lies above its base",
+                table.place(*rank)
             ));
         }
         found.push((from, to, *rank));
@@ -1552,9 +1552,9 @@ pub(crate) fn intervals(
         // computation paths do not land to the bit on the same limit.
         if pair[1].0 < pair[0].1 - 1e-6 {
             return Err(format!(
-                "`{title}`: lines {} and {} overlap - {}-{} and {}-{} - and on the common interval the file says two things",
-                pair[0].2 + 1,
-                pair[1].2 + 1,
+                "`{title}`: {} and {} overlap - {}-{} and {}-{} - and on the common interval the file says two things",
+                table.place(pair[0].2),
+                table.place(pair[1].2),
                 pair[0].0,
                 pair[0].1,
                 pair[1].0,
@@ -1605,8 +1605,8 @@ fn constant_epsg(table: &Table, template: &crate::osdu::Template) -> Result<Opti
             return Err(Refusal::on(
                 "sourceEpsg",
                 format!(
-                    "line {} has `{cell}` in the projection code column, which is not an EPSG code",
-                    rank + 1
+                    "{} has `{cell}` in the projection code column, which is not an EPSG code",
+                    table.place(rank)
                 ),
             ));
         };
@@ -1616,10 +1616,10 @@ fn constant_epsg(table: &Table, template: &crate::osdu::Template) -> Result<Opti
                 return Err(Refusal::on(
                     "sourceEpsg",
                     format!(
-                        "the file states two projection codes - EPSG:{seen} on line {} and EPSG:{code} on line {}; \
+                        "the file states two projection codes - EPSG:{seen} on {} and EPSG:{code} on {}; \
                          holes of one file share one frame, and placing them together in either would place some of them wrong",
-                        at + 1,
-                        rank + 1
+                        table.place(at),
+                        table.place(rank)
                     ),
                 ));
             }
