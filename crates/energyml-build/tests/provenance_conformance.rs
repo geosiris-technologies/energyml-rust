@@ -245,6 +245,10 @@ const NOT_FED: &[(&str, &str)] = &[
         "fault-polygons",
         "needs an OpenWorks polygon export whose header declares its fields, which the generic feeder cannot invent",
     ),
+    (
+        "sketch-commit",
+        "needs an interpretation sketch, which the generic feeder cannot invent (`sketch_commit.rs` judges its activity)",
+    ),
 ];
 
 /// A value for a required setting, of the shape its need expects - or `None`
@@ -499,7 +503,7 @@ fn every_operation_writes_an_activity_its_template_accepts() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     // The negative check: a feeder that feeds nothing would pass the loop.
-    // 84 operations in the registry, 48 in `NOT_FED`: 36 are expected to be
+    // 85 operations in the registry, 49 in `NOT_FED`: 36 are expected to be
     // fed; the floor is that minus a margin of 2.
     assert!(checked >= 33, "only {checked} operation(s) were fed");
 }

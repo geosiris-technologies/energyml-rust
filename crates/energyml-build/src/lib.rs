@@ -61,6 +61,7 @@ pub mod recipe;
 pub mod ruled;
 pub mod selection;
 pub mod sigeol;
+pub mod sketch;
 pub mod source;
 pub mod table;
 pub mod tabular;

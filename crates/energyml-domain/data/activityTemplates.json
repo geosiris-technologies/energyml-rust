@@ -20013,6 +20013,434 @@
       }
     ]
   },
+  "sketch-commit": {
+    "$type": "eml23.ActivityTemplate",
+    "uuid": "b7e4c2d1-5a90-4c38-8f16-2d9b7e03a5c4",
+    "schemaVersion": "2.3",
+    "Citation": {
+      "$type": "eml23.Citation",
+      "Title": "fabricant:sketch-commit",
+      "Originator": "energyml-rust",
+      "Creation": "2026-12-23T00:00:00Z"
+    },
+    "Parameter": [
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "dataObject"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "crs",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "a local CRS"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "sourceEpsg",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "an EPSG code"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "project",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "an EPSG code"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "vertical",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "an EPSG code"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "dataFile",
+        "MinOccurs": 1,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "crossingTolerance",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "in [0, ∞]"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "positionTolerance",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "in [0, ∞]"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "asNew",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "double"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "crsEpsg",
+        "MinOccurs": 0,
+        "MaxOccurs": 1,
+        "Constraint": "an EPSG code"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "verticalCrs",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "sketchUuid",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "dataset",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "zUom",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "domain",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "inlineFirst",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "inlineStep",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "inlineCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "crosslineFirst",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "crosslineStep",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "crosslineCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "horizonCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "faultCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "lineCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "stickCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "nodeCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "holes",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "clickedCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "snappedCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "interpolatedCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "carriedCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "importedCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "otherCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "assistantCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "integer"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "reconciledCount",
+        "MinOccurs": 0,
+        "MaxOccurs": 1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "dataObject"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "input",
+        "MinOccurs": 0,
+        "MaxOccurs": -1
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "string"
+        ],
+        "IsInput": true,
+        "IsOutput": false,
+        "Title": "inputFile",
+        "MinOccurs": 0,
+        "MaxOccurs": -1,
+        "Constraint": "a file the run read, relative to the recipe, written <slot>: <path>, or <path> when no slot was named"
+      },
+      {
+        "$type": "eml23.ParameterTemplate",
+        "AllowedKind": [
+          "dataObject"
+        ],
+        "IsInput": false,
+        "IsOutput": true,
+        "Title": "output",
+        "MinOccurs": 1,
+        "MaxOccurs": -1
+      }
+    ]
+  },
   "fault-sticks": {
     "$type": "eml23.ActivityTemplate",
     "uuid": "3f6c1d2e-8a47-4b9e-9c25-5d7a1e0b4f61",

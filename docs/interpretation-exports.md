@@ -1,7 +1,7 @@
 # Importing interpretation exports
 
 An interpretation project exports its horizons, its picks, its fault sticks and
-its fault polygons as plain text files. Five operations of `energyml-build` read
+its fault polygons as plain text files. Six operations of `energyml-build` read
 them and write RESQML 2.2 and WITSML 2.1 objects. They follow the rule of the
 rest of the library: **the file declares its fields, or the layout is declared
 to the operation; nothing is guessed**, and what cannot be read safely is
@@ -20,6 +20,7 @@ invented for the examples.
 | Ruled or delimited table of picks, with an OSDU column template | `well-markers` | one WITSML marker per pick, on its wellbore; a minimal well and wellbore for a well the package does not hold |
 | Fixed-column fault sticks, with a declared layout | `fault-sticks` | per fault: feature, interpretation, lofted surface, sticks; one colour set for the file |
 | OpenWorks `MappingPolygon` export | `fault-polygons` | one set of closed polylines per polygon type, on a horizon interpretation |
+| Interpretation sketch (JSON, see [below](#picks-made-by-a-program-the-interpretation-sketch)) | `sketch-commit` | per horizon: feature, interpretation, a grid on the lattice of the survey; per fault: feature, interpretation, sticks; how each pick was made |
 
 ```mermaid
 graph LR
@@ -535,6 +536,48 @@ polygon, and an exclusive polygon is where the horizon is not defined, so the
 role is the closest one; the type is kept so a reader is not bound to it
 (TODO(verify): the meaning of `EXCLUSIVE` in the format).
 
+### Picks made by a program: the interpretation sketch
+
+`sketch-commit` takes no export of an interpretation project: it takes a
+description a program writes, `"format": "interpretation-sketch"`. The type
+`energyml_build::sketch::Sketch` reads and writes it, and its documentation shows
+a whole one. It holds what a text export loses:
+
+| In the description | Why |
+|---|---|
+| `uuid` of the sketch, `key` of each thing picked | the uuids of the objects are derived from them: committing again replaces the same objects |
+| `source` of the vertical axis, of the lattice, of the EPSG code: `read`, `declared`, `sampled`, `assumed`, `unknown` | only what was read or declared is written |
+| `how`, one letter per pick (`c` clicked, `s` snapped, `i` interpolated, `r` carried, `m` imported, `o` other), and `by` | written as a property on the nodes |
+| `roles`: a unit and a side | the titles `<unit> TOP` and `<unit> BOTTOM` |
+
+What is written:
+
+- **per horizon** a `BoundaryFeature`, a `HorizonInterpretation` with its
+  domain, and a `Grid2dRepresentation` that carries its own quadrillage: the
+  least part of the lattice of the survey that holds every pick. A node nobody
+  picked is NaN. A limit picked once for two units is **two** horizons of the
+  same geometry;
+- **the numbers of its lines**, as extensions of the grid (`inlineFirst`,
+  `inlineStep`, `crosslineFirst`, `crosslineStep`) and parameters of the
+  activity. No survey is invented; `surveyGrid` lays the horizons on the grid
+  of a survey the package holds;
+- **per fault** a feature, a `FaultInterpretation` and its sticks, one polyline
+  each, top to bottom and ordered along the fault: what the `lines` of
+  `fault-from-sticks` take to make the surface;
+- **per representation** a `DiscreteProperty` that says how each pick was made
+  and by whom, read in the table `Pick provenance`; 0 is a node without a pick.
+
+An inline and a crossline share a trace. Two values on it further apart than
+`crossingTolerance` (0 unless told) are refused with their sections; closer, the
+pick placed by hand is kept over the one interpolated, and the plan counts them.
+
+Committing the same sketch again replaces what was written, and keeps what was
+added to the interpretations since. `asNew=<word>` writes other representations
+beside, titled with the word. The path of an array carries a digest of its
+content, so no array is ever written over another one: those of the former run
+stay in the data file, where nothing names them any more
+([ADR 0061](adr/0061-an-interpretation-sketch-written-as-objects.md)).
+
 ### What is never assumed
 
 The domain (time or depth), the unit of z, and the projected system are asked
@@ -591,6 +634,10 @@ about.
 | `not-stated` | `fault-polygons` | `UNKNOWN` values were not written |
 | `sets` | `fault-polygons` | one set per type of polygon |
 | `line-role` | `fault-polygons` | the role `inner ring` was chosen, and why |
+| `limit-written-twice` | `sketch-commit` | one limit picked for two units is written as two horizons |
+| `crossings-reconciled` | `sketch-commit` | traces picked on two sections with two values, within `crossingTolerance` |
+| `one-section` | `sketch-commit` | a horizon picked on one section has the line beside it in its grid, without a value |
+| `interpretation-taken` | `sketch-commit` | the horizon represents an interpretation of the package titled `<unit> TOP` or `<unit> BOTTOM` |
 
 `fault-sticks` also relays, per fault, the notes of the `fault-from-sticks`
 writer it calls: `stick-order` (a stick does not advance along the strike from
@@ -628,6 +675,10 @@ energyml create fault-sticks --from file=sticks.txt \
 # fault polygons
 energyml create fault-polygons --from file=polygons.txt \
     --set sourceEpsg=23031 --out polygons.epc
+
+# the picks of a program, into the package they belong to; again after more picking
+energyml create sketch-commit --from sketch=picks.json \
+    --into model.epc --set crossingTolerance=4 --out model+picks.epc
 ```
 
 `energyml create <operation> --list` shows every slot, choice and default of an

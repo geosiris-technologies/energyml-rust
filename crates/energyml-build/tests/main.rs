@@ -117,6 +117,7 @@ mod shape_placement;
 mod shaped_property;
 mod shapes;
 mod sigeol_chain;
+mod sketch_commit;
 mod source_not_in_identity;
 mod streaming;
 mod structural_organisation;

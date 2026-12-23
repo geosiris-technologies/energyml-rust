@@ -506,7 +506,7 @@ fn single(
 const NOT_STATED: &[&str] = &["unknown"];
 
 /// Turn a stick top to bottom: the lower end has the greater z.
-fn top_down(stick: &mut [[f64; 3]]) -> bool {
+pub(crate) fn top_down(stick: &mut [[f64; 3]]) -> bool {
     let (Some(first), Some(last)) = (stick.first(), stick.last()) else {
         return false;
     };
@@ -523,8 +523,21 @@ fn top_down(stick: &mut [[f64; 3]]) -> bool {
 /// vertical on the map) so that the same fault is always ordered the same way.
 /// `true` when a stick moved. Ties keep the file's order.
 fn order_along_fault(sticks: &mut Vec<Vec<[f64; 3]>>) -> bool {
+    let order = along_fault(sticks);
+    let moved = order.iter().enumerate().any(|(rank, k)| rank != *k);
+    if moved {
+        let before = sticks.clone();
+        *sticks = order.iter().map(|k| before[*k].clone()).collect();
+    }
+    moved
+}
+
+/// The order [`order_along_fault`] puts sticks in: the rank each one has now, in
+/// the order wanted.
+pub(crate) fn along_fault(sticks: &[Vec<[f64; 3]>]) -> Vec<usize> {
+    let as_given = || (0..sticks.len()).collect();
     if sticks.len() < 2 {
-        return false;
+        return as_given();
     }
     let centres: Vec<[f64; 2]> = sticks
         .iter()
@@ -548,7 +561,7 @@ fn order_along_fault(sticks: &mut Vec<Vec<[f64; 3]>>) -> bool {
     }
     if sxx + syy == 0.0 {
         // Every stick is centred on one place: nothing orders them.
-        return false;
+        return as_given();
     }
     let theta = 0.5 * (2.0 * sxy).atan2(sxx - syy);
     let (mut ux, mut uy) = (theta.cos(), theta.sin());
@@ -562,12 +575,7 @@ fn order_along_fault(sticks: &mut Vec<Vec<[f64; 3]>>) -> bool {
         .map(|(k, c)| ((c[0] - mean_x) * ux + (c[1] - mean_y) * uy, k))
         .collect();
     keyed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let moved = keyed.iter().enumerate().any(|(rank, (_, k))| rank != *k);
-    if moved {
-        let before = sticks.clone();
-        *sticks = keyed.iter().map(|(_, k)| before[*k].clone()).collect();
-    }
-    moved
+    keyed.into_iter().map(|(_, k)| k).collect()
 }
 
 /// Read a file of fault sticks: its faults, their sticks, and what the file

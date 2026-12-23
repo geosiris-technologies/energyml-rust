@@ -74,6 +74,7 @@ pub mod seismic_horizons;
 mod seismic_writer;
 pub mod sigeol;
 pub mod sigeol_boreholes;
+pub mod sketch_commit;
 pub mod stratigraphy;
 pub mod structural_organisation;
 pub mod subrepresentation;
@@ -181,6 +182,7 @@ pub fn builtin() -> Vec<Box<dyn AnyOperation>> {
         crate::operation::typed(wells_from_table::WellsFromTable),
         crate::operation::typed(seismic_horizon::SeismicHorizon),
         crate::operation::typed(seismic_horizons::SeismicHorizons),
+        crate::operation::typed(sketch_commit::SketchCommit),
         crate::operation::typed(wellheads::Wellheads),
         crate::operation::typed(properties_from_table::PropertiesFromTable),
         crate::operation::typed(wells_and_properties::WellsAndProperties),
